@@ -12,6 +12,7 @@ final class SettingsModel {
     private(set) var problem: String?
     /// What's wrong with the shortcuts, if anything.
     private(set) var shortcutProblems: [ShortcutProblem] = []
+    var history = PromptHistory()
     @ObservationIgnored let profiles = ProfileStore()
     @ObservationIgnored let shortcutCenter = ShortcutCenter()
     /// Run a prompt with a profile that may not be saved yet.

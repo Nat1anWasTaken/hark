@@ -5,6 +5,10 @@ import RunCore
 public final class BarController: NSObject, NSWindowDelegate {
     /// Start working on a prompt. Throwing shows the error and keeps the text.
     public var onSubmit: (String) throws -> any RunSession = { _ in throw CancellationError() }
+    /// A prompt was sent from the bar, whether or not it could be started.
+    public var onSent: (String) -> Void = { _ in }
+    /// Prompts to go back to with ↑, oldest first; asked at every press.
+    public var history: () -> [String] = { [] }
     /// Start or stop recording. After stopping, `dictationEnded` must follow
     /// once the last words are in.
     public var onListen: (Bool) -> Void = { _ in }
@@ -52,6 +56,9 @@ public final class BarController: NSObject, NSWindowDelegate {
     private var dictation = Dictation.off
     /// Recording, but nobody is on the other end yet.
     private var connecting = false
+    /// The place in `history` being looked at, what it put in the prompt, and
+    /// what was there before.
+    private var recalled: (index: Int, shown: String, draft: String)?
     /// Enter was pressed while words were still on their way.
     private var submitAfterDictation = false
     public var isListening: Bool { dictation == .listening }
@@ -66,6 +73,8 @@ public final class BarController: NSObject, NSWindowDelegate {
         view.prompt.onSubmit = { [weak self] in self?.submit() }
         view.prompt.onCancel = { [weak self] in self?.hide() }
         view.prompt.onEdit = { [weak self] in self?.edited() }
+        view.prompt.onOlder = { [weak self] in self?.recall(older: true) ?? false }
+        view.prompt.onNewer = { [weak self] in self?.recall(older: false) ?? false }
         view.send.onPress = { [weak self] in self?.sendPressed() }
         view.mic.onPress = { [weak self] in
             guard let self else { return }
@@ -163,6 +172,8 @@ public final class BarController: NSObject, NSWindowDelegate {
             setListening(false)
             return
         }
+        recalled = nil
+        if !trimmed.isEmpty { onSent(trimmed) }
         send(onSubmit)
     }
 
@@ -275,6 +286,32 @@ public final class BarController: NSObject, NSWindowDelegate {
         view.showFooter(nil)
         view.resetReply()
         refresh()
+    }
+
+    // MARK: History
+
+    /// Put an older or newer prompt in place of this one. Past the newest is
+    /// whatever was being written.
+    private func recall(older: Bool) -> Bool {
+        guard phase != .running, dictation == .off else { return false }
+        let prompts = history(), current = view.prompt.string
+        // Once edited, a recalled prompt is a new one.
+        let place = recalled?.shown == current ? recalled : nil
+        let draft = place?.draft ?? current
+        var index = min(place?.index ?? prompts.count, prompts.count)
+        if older {
+            // After a reply, the last prompt is still there; go past it.
+            repeat { index -= 1 } while index >= 0 && prompts[index] == current
+            guard index >= 0 else { return false }
+        } else {
+            guard place != nil else { return false }
+            index += 1
+        }
+        let shown = index < prompts.count ? prompts[index] : draft
+        view.prompt.string = shown
+        recalled = index < prompts.count ? (index, shown, draft) : nil
+        edited()
+        return true
     }
 
     // MARK: Permission

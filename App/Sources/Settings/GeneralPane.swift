@@ -8,6 +8,8 @@ struct GeneralPane: View {
     @State private var profiles: [ProfileStore.Entry] = []
     @State private var opensAtLogin = SMAppService.mainApp.status == .enabled
     @State private var loginProblem: String?
+    @State private var clearingHistory = false
+    @State private var historyProblem: String?
 
     var body: some View {
         Form {
@@ -52,6 +54,20 @@ struct GeneralPane: View {
                 if let loginProblem { Text(loginProblem).foregroundStyle(.red) }
             }
             Section {
+                LabeledContent("歷史紀錄") {
+                    Button("清除…") { clearingHistory = true }
+                        .disabled(model.history.prompts.isEmpty)
+                        .confirmationDialog("要清除所有歷史紀錄嗎？", isPresented: $clearingHistory) {
+                            Button("清除", role: .destructive) { clearHistory() }
+                        } message: {
+                            Text("清除後無法復原。")
+                        }
+                }
+                if let historyProblem { Text(historyProblem).foregroundStyle(.red) }
+            } footer: {
+                Text("在輸入框按 ↑ 和 ↓ 可以找回送出過的內容。")
+            }
+            Section {
                 LabeledContent("設定檔") {
                     Button("在 Finder 中顯示") { NSWorkspace.shared.open(ProfileStore.home) }
                 }
@@ -70,6 +86,15 @@ struct GeneralPane: View {
                 loginProblem = error.localizedDescription
                 opensAtLogin = SMAppService.mainApp.status == .enabled
             }
+        }
+    }
+
+    private func clearHistory() {
+        do {
+            try model.history.clear()
+            historyProblem = nil
+        } catch {
+            historyProblem = "無法清除歷史紀錄：\(error.localizedDescription)"
         }
     }
 

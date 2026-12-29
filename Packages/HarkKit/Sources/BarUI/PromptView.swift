@@ -11,6 +11,9 @@ final class PromptView: NSView, NSTextViewDelegate {
     /// The text was edited by hand, not by dictation.
     var onEdit: () -> Void = {}
     var onHeightChange: () -> Void = {}
+    /// ↑ on the first line or ↓ on the last. False leaves the key to the text.
+    var onOlder: () -> Bool = { false }
+    var onNewer: () -> Bool = { false }
 
     private let scroll = NSScrollView()
     private let text = PromptTextView(usingTextLayoutManager: false)
@@ -163,6 +166,10 @@ final class PromptView: NSView, NSTextViewDelegate {
                 onSubmit()
             }
             return true
+        case #selector(NSResponder.moveUp(_:)):
+            return isOnEdgeLine(first: true) && onOlder()
+        case #selector(NSResponder.moveDown(_:)):
+            return isOnEdgeLine(first: false) && onNewer()
         case #selector(NSResponder.cancelOperation(_:)):
             onCancel()
             return true
@@ -197,6 +204,26 @@ final class PromptView: NSView, NSTextViewDelegate {
         default:
             return false
         }
+    }
+
+    /// Whether the caret is on the first or last line, as wrapped. A selection
+    /// counts from the end the key would move to.
+    private func isOnEdgeLine(first: Bool) -> Bool {
+        guard let lm = text.layoutManager, let tc = text.textContainer else { return false }
+        let string = text.string as NSString, selection = text.selectedRange()
+        guard string.length > 0 else { return true }
+        lm.ensureLayout(for: tc)
+        // After a final newline there's a line without any characters.
+        let hasEmptyLastLine = lm.extraLineFragmentTextContainer != nil
+        var at = first ? selection.location : NSMaxRange(selection)
+        if at == string.length, hasEmptyLastLine { return !first }
+        if !first, hasEmptyLastLine { return false }
+        // Where a line wraps, the caret can be at the end of the upper one.
+        if selection.length == 0, at > 0, text.selectionAffinity == .upstream, string.character(at: at - 1) != 10 { at -= 1 }
+        func line(_ character: Int) -> CGFloat {
+            lm.lineFragmentRect(forGlyphAt: lm.glyphIndexForCharacter(at: character), effectiveRange: nil).minY
+        }
+        return line(min(at, string.length - 1)) == line(first ? 0 : string.length - 1)
     }
 
     // MARK: Style

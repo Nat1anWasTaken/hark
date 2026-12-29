@@ -51,6 +51,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { throw CancellationError() }
             return self.start(try self.model.profiles.load(self.profile ?? self.model.settings.defaultProfile), $0)
         }
+        bar.onSent = { [model] in model.history.add($0) }
+        bar.history = { [model] in model.history.prompts }
         bar.onListen = { [weak self] in self?.dictation.set($0) }
         bar.onHiddenEvent = { [weak self] in self?.notifier.post($0) }
         model.tryOut = { [weak self] in self?.tryOut($0) }
