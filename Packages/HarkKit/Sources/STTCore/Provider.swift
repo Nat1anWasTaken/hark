@@ -64,6 +64,8 @@ extension STTProvider {
 
 public enum STTEvent: Sendable, Equatable {
     case connected
+    /// The line dropped and is being picked up again; `connected` follows.
+    case disconnected
     /// Replaces the text still being worked out.
     case interim(String)
     /// Settled text; also clears what was being worked out.
@@ -88,6 +90,8 @@ public final class EventSink: Sendable {
     }
 
     var wasConnected: Bool { state.with { $0.connected } }
+
+    func disconnected() { send(.disconnected) }
 
     func reset() { state.with { $0.connected = false } }
 
@@ -145,6 +149,7 @@ public func transcribe(_ provider: any STTProvider, _ settings: Settings, _ audi
                 return
             }
             attempts += 1
+            sink.disconnected()
             sink.info("連線中斷，正在重新連線（\(attempts)/3）…")
             try? await Task.sleep(for: retryDelay * attempts)
             sink.reset()

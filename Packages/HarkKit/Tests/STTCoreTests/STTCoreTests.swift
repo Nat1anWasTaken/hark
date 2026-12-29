@@ -196,6 +196,7 @@ private struct EchoProvider: STTProvider {
     feed.finish()
     await run.value
     #expect(r.finals == ["heard"])
+    #expect(r.events.filter { [.connected, .disconnected].contains($0) } == [.connected, .disconnected, .connected])
     #expect(server.frames.contains(.pcm([2])))
 }
 
