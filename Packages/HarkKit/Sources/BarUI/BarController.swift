@@ -1,0 +1,396 @@
+import AppKit
+import RunCore
+
+/// Runs the bar: shows it, sends prompts, and follows the run behind it.
+public final class BarController: NSObject, NSWindowDelegate {
+    /// Start working on a prompt. Throwing shows the error and keeps the text.
+    public var onSubmit: (String) throws -> any RunSession = { _ in throw CancellationError() }
+    /// Start or stop recording. After stopping, `dictationEnded` must follow
+    /// once the last words are in.
+    public var onListen: (Bool) -> Void = { _ in }
+    /// Something needs attention while the bar is hidden.
+    public var onHiddenEvent: (HiddenEvent) -> Void = { _ in }
+    /// The demo turns this off, so it never takes keys from whoever is typing.
+    public var takesFocus = true
+    /// Demo builds measure frames through this.
+    public var onFrame: ((CFTimeInterval, CFTimeInterval) -> Void)? {
+        get { view.loop.onFrame }
+        set { view.loop.onFrame = newValue }
+    }
+
+    public enum HiddenEvent {
+        case finished(prompt: String, reply: String)
+        case failed(prompt: String, message: String)
+        case permission(prompt: String, title: String)
+    }
+
+    private enum Phase { case idle, running, done }
+
+    private let panel: BarPanel
+    private let view: BarView
+    private var phase = Phase.idle
+    private var session: (any RunSession)?
+    private var following: Task<Void, Never>?
+    private var questions: [PermissionRequest] = []
+    private var sent = ""
+    /// The last run failed or was stopped, so its prompt is still wanted.
+    private var keepsPrompt = false
+    private var isStopping = false
+    private var questionShown = Date.distantPast
+    /// Answers this soon after a question appeared were meant for something
+    /// else: nobody reads that fast.
+    var readingTime: TimeInterval = 0.4
+    /// A result that came in while hidden; keep it for the next showing.
+    private var unseen = false
+    public private(set) var isShown = false
+    public var isRunning: Bool { phase == .running }
+    private enum Dictation { case off, listening, settling }
+    private var dictation = Dictation.off
+    /// Enter was pressed while words were still on their way.
+    private var submitAfterDictation = false
+    public var isListening: Bool { dictation == .listening }
+
+    public override init() {
+        view = BarView(frame: .zero)
+        panel = BarPanel(size: NSSize(width: BarView.width + 2 * BarView.margin, height: 600 + 2 * BarView.margin))
+        super.init()
+        panel.contentView = view
+        panel.delegate = self
+        panel.onKeyEquivalent = { [weak self] in self?.keyEquivalent($0) ?? false }
+        view.prompt.onSubmit = { [weak self] in self?.submit() }
+        view.prompt.onCancel = { [weak self] in self?.hide() }
+        view.prompt.onEdit = { [weak self] in self?.edited() }
+        view.send.onPress = { [weak self] in self?.sendPressed() }
+        view.mic.onPress = { [weak self] in
+            guard let self else { return }
+            self.setListening(!self.isListening)
+        }
+        view.permission.onAnswer = { [weak self] in self?.answer($0, $1) }
+        refresh()
+        // Lay out and render once now, so the first showing is as quick as
+        // the rest.
+        place()
+        view.layoutSubtreeIfNeeded()
+        panel.displayIfNeeded()
+    }
+
+    // MARK: Showing
+
+    public func toggle() { isShown ? hide() : show() }
+
+    public func show() {
+        if phase == .done, !unseen { clearRun() }
+        unseen = false
+        if !isShown {
+            isShown = true
+            place()
+            view.snap()
+            if !panel.isVisible { panel.alphaValue = 0 }
+            view.animateScale(shown: true)
+            fade(to: 1, Motion.showFade)
+        }
+        guard takesFocus else { panel.orderFrontRegardless(); return }
+        panel.makeKeyAndOrderFront(nil)
+        view.prompt.focus()
+    }
+
+    public func hide() {
+        guard isShown else { return }
+        isShown = false
+        setListening(false)
+        view.animateScale(shown: false)
+        fade(to: 0, Motion.hideFade) { [weak self] in
+            guard let self, !self.isShown else { return }
+            self.panel.orderOut(nil)
+            self.view.loop.stop()
+        }
+    }
+
+    private func fade(to alpha: CGFloat, _ duration: TimeInterval, then: (@MainActor () -> Void)? = nil) {
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = duration
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.animator().alphaValue = alpha
+        }, completionHandler: { MainActor.assumeIsolated { then?() } })
+    }
+
+    /// On the screen with the pointer, a little above the middle.
+    private func place() {
+        let mouse = NSEvent.mouseLocation
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main else { return }
+        let area = screen.visibleFrame
+        let top = area.maxY - area.height * 0.22
+        view.maxHeight = min(560, top - area.minY - 24)
+        let size = NSSize(width: BarView.width + 2 * BarView.margin, height: view.maxHeight + 2 * BarView.margin)
+        panel.setFrame(NSRect(x: (area.midX - size.width / 2).rounded(), y: (top + BarView.margin - size.height).rounded(), width: size.width, height: size.height), display: false)
+    }
+
+    public func windowDidResignKey(_ notification: Notification) { hide() }
+
+    // MARK: Keys
+
+    private func keyEquivalent(_ event: NSEvent) -> Bool {
+        guard event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command else { return false }
+        switch event.charactersIgnoringModifiers {
+        case "." where phase == .running:
+            stop()
+            return true
+        case "\r" where view.footer == .permission:
+            // Held down, it would go on to answer the next question.
+            if !event.isARepeat, let request = questions.first, let option = view.permission.primary { answer(request.id, option.id) }
+            return true
+        default:
+            return false
+        }
+    }
+
+    // MARK: Sending
+
+    private var trimmed: String { view.prompt.string.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func sendPressed() { phase == .running ? stop() : submit() }
+
+    public func submit() {
+        guard phase != .running else { return }
+        if dictation != .off {
+            submitAfterDictation = true
+            setListening(false)
+            return
+        }
+        send(onSubmit)
+    }
+
+    /// Run a prompt in some other way than `onSubmit`, this once.
+    public func run(_ prompt: String, _ start: (String) throws -> any RunSession) {
+        guard phase != .running, dictation == .off else { return }
+        view.prompt.string = prompt
+        send(start)
+    }
+
+    private func send(_ start: (String) throws -> any RunSession) {
+        guard !trimmed.isEmpty else { return }
+        let text = trimmed
+        questions = []
+        view.showFooter(nil)
+        view.resetReply()
+        do {
+            let session = try start(text)
+            sent = text
+            self.session = session
+            phase = .running
+            keepsPrompt = false
+            isStopping = false
+            refresh()
+            following = Task { [weak self] in
+                var last: RunEvent?
+                for await event in session.events {
+                    self?.handle(event)
+                    last = event
+                }
+                if case .finished? = last { return }
+                if case .failed? = last { return }
+                // The source went away without saying how it ended.
+                self?.handle(.finished)
+            }
+        } catch {
+            fail(error.localizedDescription)
+        }
+    }
+
+    public func stop() {
+        guard phase == .running, let session else { return }
+        isStopping = true
+        Task { await session.cancel() }
+    }
+
+    private func handle(_ event: RunEvent) {
+        guard phase == .running else { return }
+        switch event {
+        case .text, .rewriteLine, .activity:
+            view.transcript.add(event)
+        case .permission(let request):
+            questions.append(request)
+            showQuestion()
+            if !isShown { onHiddenEvent(.permission(prompt: sent, title: request.title)) }
+        case .permissionWithdrawn(let id):
+            questions.removeAll { $0.id == id }
+            showQuestion()
+        case .finished:
+            ended()
+            if view.transcript.isEmpty, isStopping {
+                // Stopped before anything came of it: back to editing.
+                phase = .idle
+            } else if view.transcript.isEmpty {
+                // Handed over to a terminal, or nothing to say.
+                clearRun()
+                hide()
+            } else if isShown {
+                view.prompt.selectAll()
+                NSAccessibility.post(element: panel, notification: .announcementRequested, userInfo: [
+                    .announcement: view.transcript.plainText, .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+                ])
+            } else {
+                unseen = true
+                onHiddenEvent(.finished(prompt: sent, reply: view.transcript.plainText))
+            }
+        case .failed(let message):
+            ended()
+            keepsPrompt = true
+            fail(message)
+            if !isShown {
+                unseen = true
+                onHiddenEvent(.failed(prompt: sent, message: message))
+            }
+        }
+    }
+
+    private func ended() {
+        phase = .done
+        session = nil
+        questions = []
+        view.transcript.settle()
+        view.showFooter(nil)
+        refresh()
+    }
+
+    private func fail(_ message: String) {
+        // Never in place of a question: it would still be waiting, unseen.
+        guard questions.isEmpty else { return }
+        view.notice.show(message, isError: true)
+        view.showFooter(.notice)
+    }
+
+    /// Back to a bar without a reply, and without the prompt that led to it.
+    /// Anything else in there is something the user still wants.
+    private func clearRun() {
+        if !keepsPrompt, trimmed == sent { view.prompt.string = "" }
+        phase = .idle
+        keepsPrompt = false
+        view.showFooter(nil)
+        view.resetReply()
+        refresh()
+    }
+
+    // MARK: Permission
+
+    private func showQuestion() {
+        if let first = questions.first {
+            if view.permission.request?.id != first.id || view.footer != .permission {
+                view.permission.show(first)
+                questionShown = .now
+            }
+            view.showFooter(.permission)
+        } else {
+            view.showFooter(nil)
+        }
+    }
+
+    private func answer(_ request: PermissionRequest.ID, _ option: PermissionOption.ID) {
+        guard let session, questions.first?.id == request, Date.now.timeIntervalSince(questionShown) >= readingTime else { return }
+        questions.removeFirst()
+        Task { await session.respond(to: request, with: option) }
+        showQuestion()
+    }
+
+    // MARK: Dictation
+
+    public func setListening(_ on: Bool) {
+        if on {
+            guard dictation != .listening, phase != .running else { return }
+            // Still waiting for the last words of the one before: keep what
+            // there is and go on after it.
+            if dictation == .settling { view.prompt.endDictation() }
+            // Speaking after a reply starts a new prompt, as typing does.
+            if phase == .done { clearRun() }
+            if view.footer == .notice { view.showFooter(nil) }
+            dictation = .listening
+            submitAfterDictation = false
+            view.prompt.beginDictation()
+        } else {
+            guard dictation == .listening else { return }
+            dictation = .settling
+        }
+        refresh()
+        onListen(on)
+    }
+
+    public func setLevel(_ level: Float) { view.mic.setLevel(CGFloat(level)) }
+
+    public func setDictation(finalized: String, volatile: String) {
+        guard dictation != .off else { return }
+        view.prompt.updateDictation(finalized: finalized, volatile: volatile)
+        refresh()
+    }
+
+    /// The last words are in, or it failed.
+    public func dictationEnded(_ error: String? = nil) {
+        guard dictation != .off else { return }
+        dictation = .off
+        view.prompt.endDictation()
+        refresh()
+        if let error {
+            fail(error)
+        } else if submitAfterDictation {
+            submit()
+        }
+        submitAfterDictation = false
+    }
+
+    /// Show an error that isn't about a run, such as a missing microphone.
+    public func showError(_ message: String) { fail(message) }
+
+    /// A prompt that seemed to be on its way didn't make it after all. Bring
+    /// it back, unless the bar is being used for something else by now.
+    public func giveBack(_ prompt: String, because message: String) {
+        guard phase != .running, dictation == .off, trimmed.isEmpty else { return }
+        clearRun()
+        view.prompt.string = prompt
+        refresh()
+        show()
+        fail(message)
+    }
+
+    /// Say what's being waited for; nil takes it away again.
+    public func showStatus(_ message: String?) {
+        guard questions.isEmpty else { return }
+        if let message {
+            view.notice.show(message, isError: false)
+            view.showFooter(.notice)
+        } else if view.footer == .notice, !view.notice.isError {
+            view.showFooter(nil)
+        }
+    }
+
+    private func edited() {
+        // Typing takes over from dictation: what was heard so far stays, and
+        // nothing more is put in.
+        if dictation != .off {
+            let wasListening = isListening
+            dictation = .off
+            submitAfterDictation = false
+            view.prompt.endDictation()
+            if wasListening { onListen(false) }
+        }
+        if view.footer == .notice { view.showFooter(nil) }
+        refresh()
+    }
+
+    private func refresh() {
+        view.send.isRunning = phase == .running
+        view.send.isEnabled = phase == .running || !trimmed.isEmpty
+        view.mic.isEnabled = phase != .running && dictation != .settling
+        view.mic.isListening = dictation == .listening
+        view.mic.isSettling = dictation == .settling
+        view.prompt.isEditable = phase != .running
+    }
+
+    // MARK: For the demo build
+
+    public var question: PermissionRequest? { questions.first }
+    public func allow() { if let q = questions.first, let o = view.permission.primary { answer(q.id, o.id) } }
+    public var contents: String { [view.transcript.plainText, view.footer == .notice ? view.notice.message : ""].joined(separator: "\n") }
+    public func type(_ s: String) {
+        view.prompt.string = s
+        refresh()
+    }
+}

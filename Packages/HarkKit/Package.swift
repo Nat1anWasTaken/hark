@@ -7,14 +7,17 @@ let package = Package(
     name: "HarkKit",
     platforms: [.macOS(.v26)],
     products: [
-        .library(name: "HarkKit", targets: ["RunCore", "Launch", "RunStdout", "RunACP"]),
+        .library(name: "HarkKit", targets: ["RunCore", "BarUI", "Launch", "RunStdout", "RunACP"]),
     ],
     targets: [
         .target(name: "RunCore"),
+        // Only RunCore: the bar must not know where its events come from.
+        .target(name: "BarUI", dependencies: ["RunCore"], swiftSettings: main),
         .target(name: "Launch"),
         .target(name: "RunStdout", dependencies: ["RunCore", "Launch"]),
         .target(name: "RunACP", dependencies: ["RunCore", "Launch"]),
         .testTarget(name: "RunCoreTests", dependencies: ["RunCore"]),
+        .testTarget(name: "BarUITests", dependencies: ["BarUI", "RunCore"], swiftSettings: main),
         .testTarget(name: "LaunchTests", dependencies: ["Launch", "RunCore", "RunStdout"]),
         .testTarget(name: "RunACPTests", dependencies: ["RunACP", "RunCore", "Launch"]),
     ]

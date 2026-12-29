@@ -1,0 +1,240 @@
+import AppKit
+import QuartzCore
+import RunCore
+import Testing
+@testable import BarUI
+
+// The bar is never shown here: all of this has to work while hidden too.
+
+private final class Harness {
+    let bar = BarController()
+    var prompts: [String] = []
+    var listening: [Bool] = []
+    var hidden: [String] = []
+    var session: ScriptedSession?
+
+    init(_ steps: [ScriptedSession.Step] = []) {
+        bar.onSubmit = { [unowned self] in
+            prompts.append($0)
+            session = ScriptedSession(steps)
+            return session!
+        }
+        bar.onListen = { [unowned self] in listening.append($0) }
+        bar.onHiddenEvent = { [unowned self] in
+            switch $0 {
+            case .finished(_, let reply): hidden.append("finished \(reply)")
+            case .failed(_, let message): hidden.append("failed \(message)")
+            case .permission(_, let title): hidden.append("permission \(title)")
+            }
+        }
+    }
+
+    func wait(_ done: () -> Bool) async {
+        for _ in 0..<400 where !done() { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(done())
+    }
+}
+
+@Test func sendsOnceAndReportsWhenHidden() async {
+    let h = Harness([.wait(.milliseconds(30)), .emit(.text("hi")), .emit(.finished)])
+    h.bar.type("  hello ")
+    h.bar.submit()
+    h.bar.submit()
+    #expect(h.prompts == ["hello"])
+    await h.wait { !h.bar.isRunning }
+    #expect(h.hidden == ["finished hi"])
+}
+
+@Test func blankPromptsAreNotSent() {
+    let h = Harness()
+    h.bar.type(" \n ")
+    h.bar.submit()
+    #expect(h.prompts.isEmpty && !h.bar.isRunning)
+}
+
+@Test func failingKeepsThePrompt() async {
+    let h = Harness([.emit(.failed("no"))])
+    h.bar.type("again")
+    h.bar.submit()
+    await h.wait { !h.bar.isRunning }
+    #expect(h.hidden == ["failed no"])
+    h.bar.submit()
+    #expect(h.prompts == ["again", "again"])
+}
+
+@Test func enterWhileTalkingWaitsForTheLastWords() async {
+    let h = Harness([.emit(.finished)])
+    h.bar.setListening(true)
+    h.bar.setDictation(finalized: "", volatile: "run the")
+    h.bar.submit()
+    #expect(h.listening == [true, false] && h.prompts.isEmpty)
+    h.bar.setDictation(finalized: "Run the tests.", volatile: "")
+    h.bar.dictationEnded()
+    #expect(h.prompts == ["Run the tests."])
+}
+
+@Test func failedDictationIsNotSent() {
+    let h = Harness()
+    h.bar.type("keep this")
+    h.bar.setListening(true)
+    h.bar.submit()
+    h.bar.dictationEnded("no network")
+    #expect(h.prompts.isEmpty && h.bar.contents.contains("no network"))
+    h.bar.submit()
+    #expect(h.prompts == ["keep this"])
+}
+
+@Test func dictationGoesAfterWhatIsThere() {
+    let h = Harness()
+    h.bar.type("Fix")
+    h.bar.setListening(true)
+    h.bar.setDictation(finalized: "the tests", volatile: "")
+    h.bar.setListening(false)
+    h.bar.dictationEnded()
+    h.bar.submit()
+    #expect(h.prompts == ["Fix the tests"])
+    // Late results of a session that's over change nothing.
+    h.bar.setDictation(finalized: "x", volatile: "")
+    #expect(h.prompts.count == 1)
+}
+
+@Test func questionsAreAskedOneByOne() async {
+    func ask(_ id: String) -> PermissionRequest {
+        .init(id: id, title: id, options: [.init(id: "no", label: "No", kind: .rejectOnce), .init(id: "yes", label: "Yes", kind: .allowOnce)])
+    }
+    let h = Harness([.emit(.permission(ask("p1"))), .ask(ask("p2")), .emit(.text("ok")), .emit(.finished)])
+    h.bar.readingTime = 0
+    h.bar.type("go")
+    h.bar.submit()
+    await h.wait { h.hidden.count == 2 }
+    #expect(h.bar.question?.id == "p1")
+    h.bar.allow()
+    #expect(h.bar.question?.id == "p2")
+    h.bar.allow()
+    #expect(h.bar.question == nil)
+    await h.wait { !h.bar.isRunning }
+    #expect(await h.session?.answers == ["p2": "yes"])
+}
+
+@Test func nothingIsAllowedWithoutAOnceOption() {
+    let v = PermissionView(frame: .zero)
+    v.show(.init(id: "p", title: "?", options: [.init(id: "a", label: "Always", kind: .allowAlways), .init(id: "n", label: "No", kind: .rejectOnce)]))
+    #expect(v.primary == nil)
+}
+
+@Test func stoppingEndsTheRun() async {
+    let h = Harness([.emit(.text("a")), .wait(.seconds(60)), .emit(.text("never"))])
+    h.bar.type("go")
+    h.bar.submit()
+    try? await Task.sleep(for: .milliseconds(20))
+    h.bar.stop()
+    await h.wait { !h.bar.isRunning }
+    #expect(h.hidden == ["finished a"])
+}
+
+@Test func talkingAgainWhileSettlingGoesOn() {
+    let h = Harness()
+    h.bar.setListening(true)
+    h.bar.setDictation(finalized: "First", volatile: " part")
+    h.bar.setListening(false)
+    h.bar.setListening(true)
+    #expect(h.listening == [true, false, true] && h.bar.isListening)
+    h.bar.setDictation(finalized: "second.", volatile: "")
+    h.bar.setListening(false)
+    h.bar.dictationEnded()
+    h.bar.submit()
+    #expect(h.prompts == ["First part second."])
+}
+
+// MARK: Nothing approved by accident
+
+private func question(_ id: String) -> PermissionRequest {
+    .init(id: id, title: id, options: [.init(id: "yes", label: "Yes", kind: .allowOnce)])
+}
+
+@Test func answersMeantForSomethingElseDoNotCount() async {
+    let h = Harness([.emit(.permission(question("p1"))), .emit(.permission(question("p2"))), .wait(.seconds(60))])
+    h.bar.readingTime = 0.15
+    h.bar.type("go")
+    h.bar.submit()
+    await h.wait { h.hidden.count == 2 }
+    h.bar.allow()
+    #expect(h.bar.question?.id == "p1", "it has only just appeared")
+    try? await Task.sleep(for: .milliseconds(180))
+    for _ in 0..<4 { h.bar.allow() }
+    #expect(h.bar.question?.id == "p2", "a double click answers one of them")
+    h.bar.stop()
+}
+
+@Test func errorsDoNotCoverQuestions() async {
+    let h = Harness([.emit(.permission(question("p1"))), .wait(.seconds(60))])
+    h.bar.type("go")
+    h.bar.submit()
+    await h.wait { h.bar.question != nil }
+    h.bar.showError("late upload failed")
+    h.bar.showStatus("reconnecting")
+    #expect(!h.bar.contents.contains("late"))
+    h.bar.stop()
+}
+
+// MARK: Text that's still wanted
+
+@Test func stoppingBeforeAnyOutputGivesThePromptBack() async {
+    let h = Harness([.wait(.seconds(60))])
+    h.bar.type("long prompt")
+    h.bar.submit()
+    try? await Task.sleep(for: .milliseconds(20))
+    h.bar.stop()
+    await h.wait { !h.bar.isRunning }
+    h.bar.submit()
+    #expect(h.prompts == ["long prompt", "long prompt"])
+    h.bar.stop()
+}
+
+@Test func whatIsTypedAfterAReplySurvives() async {
+    let h = Harness([.emit(.text("hi")), .emit(.finished)])
+    h.bar.type("first")
+    h.bar.submit()
+    await h.wait { !h.bar.isRunning }
+    h.bar.type("second")
+    h.bar.setListening(true)
+    h.bar.setDictation(finalized: "half", volatile: "")
+    h.bar.setListening(false)
+    h.bar.dictationEnded()
+    h.bar.submit()
+    #expect(h.prompts == ["first", "second half"])
+}
+
+@Test func aSpokenPromptReplacesAnAnsweredOne() async {
+    let h = Harness([.emit(.text("hi")), .emit(.finished)])
+    h.bar.type("first")
+    h.bar.submit()
+    await h.wait { !h.bar.isRunning }
+    h.bar.setListening(true)
+    h.bar.setDictation(finalized: "next", volatile: "")
+    h.bar.setListening(false)
+    h.bar.dictationEnded()
+    h.bar.submit()
+    #expect(h.prompts == ["first", "next"])
+}
+
+// MARK: Lots of output
+
+@Test func muchOutputIsSpreadOverFrames() {
+    let v = TranscriptView(frame: NSRect(x: 0, y: 0, width: 596, height: 400))
+    v.add(.text(String(repeating: "x\n", count: 20_000)))
+    var frames = 0
+    var longest = 0.0
+    while !v.isDrained, frames < 5000 {
+        let t = CACurrentMediaTime()
+        v.flush()
+        longest = max(longest, CACurrentMediaTime() - t)
+        frames += 1
+    }
+    #expect(v.isDrained && frames > 3)
+    #expect(v.plainText.count == 39_999)
+    for i in 0..<100_000 { v.add(.rewriteLine("\(i)")) }
+    v.flush()
+    #expect(v.isDrained && v.plainText.hasSuffix("99999"))
+    #expect(longest < 0.25, "\(longest)")
+}

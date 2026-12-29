@@ -1,0 +1,229 @@
+import AppKit
+
+/// The text field of the bar. Grows with its text up to a few lines.
+final class PromptView: NSView, NSTextViewDelegate {
+    static let font = NSFont.systemFont(ofSize: 20)
+    static let lineHeight: CGFloat = 26
+    static let maxLines: CGFloat = 6
+
+    var onSubmit: () -> Void = {}
+    var onCancel: () -> Void = {}
+    /// The text was edited by hand, not by dictation.
+    var onEdit: () -> Void = {}
+    var onHeightChange: () -> Void = {}
+
+    private let scroll = NSScrollView()
+    private let text = PromptTextView(usingTextLayoutManager: false)
+    /// Where dictated text goes while listening.
+    private var dictation: NSRange?
+    private var applyingDictation = false
+
+    override var isFlipped: Bool { true }
+
+    init(placeholder: String) {
+        super.init(frame: .zero)
+        text.placeholder = placeholder
+        text.delegate = self
+        text.drawsBackground = false
+        text.isRichText = false
+        text.allowsUndo = true
+        text.font = Self.font
+        text.textColor = .labelColor
+        text.insertionPointColor = .controlAccentColor
+        text.defaultParagraphStyle = Self.paragraph
+        text.typingAttributes = Self.attributes(.labelColor)
+        text.textContainerInset = .zero
+        text.textContainer?.lineFragmentPadding = 0
+        text.textContainer?.widthTracksTextView = true
+        text.isVerticallyResizable = true
+        text.isHorizontallyResizable = false
+        text.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+        text.autoresizingMask = [.width]
+        // A prompt is often a command or a path; leave it as typed.
+        text.isAutomaticQuoteSubstitutionEnabled = false
+        text.isAutomaticDashSubstitutionEnabled = false
+        text.isAutomaticTextReplacementEnabled = false
+        text.isAutomaticSpellingCorrectionEnabled = false
+        text.isContinuousSpellCheckingEnabled = false
+        text.setAccessibilityLabel(placeholder)
+
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = false
+        scroll.verticalScrollElasticity = .none
+        scroll.documentView = text
+        addSubview(scroll)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        scroll.frame = bounds
+        if text.frame.width != bounds.width { text.frame.size.width = bounds.width }
+    }
+
+    // MARK: Content
+
+    var string: String {
+        get { text.string }
+        set {
+            dictation = nil
+            text.textStorage?.setAttributedString(NSAttributedString(string: newValue, attributes: Self.attributes(.labelColor)))
+            text.setSelectedRange(NSRange(location: (newValue as NSString).length, length: 0))
+            text.undoManager?.removeAllActions(withTarget: text)
+            text.needsDisplay = true
+            onHeightChange()
+        }
+    }
+
+    var isEditable: Bool {
+        get { text.isEditable }
+        set {
+            text.isEditable = newValue
+            text.animator().alphaValue = newValue ? 1 : 0.6
+        }
+    }
+
+    func focus() { window?.makeFirstResponder(text) }
+    func selectAll() { text.selectAll(nil) }
+
+    /// Height for the current text, between one and `maxLines` lines.
+    func fittingHeight(width: CGFloat) -> CGFloat {
+        guard let lm = text.layoutManager, let tc = text.textContainer else { return Self.lineHeight }
+        if tc.size.width != width { tc.size = NSSize(width: width, height: .greatestFiniteMagnitude) }
+        lm.ensureLayout(for: tc)
+        let h = max(lm.usedRect(for: tc).height, Self.lineHeight)
+        return min(ceil(h), Self.lineHeight * Self.maxLines)
+    }
+
+    // MARK: Dictation
+
+    func beginDictation() {
+        guard dictation == nil else { return }
+        text.breakUndoCoalescing()
+        let at = text.selectedRange()
+        let before = at.location > 0 ? (text.string as NSString).substring(with: NSRange(location: at.location - 1, length: 1)) : ""
+        if at.length > 0 { text.textStorage?.replaceCharacters(in: at, with: "") }
+        var start = at.location
+        // Keep dictated words apart from what's typed before them.
+        if let c = before.unicodeScalars.first, c.isASCII, !CharacterSet.whitespacesAndNewlines.contains(c) {
+            text.textStorage?.insert(NSAttributedString(string: " ", attributes: Self.attributes(.labelColor)), at: start)
+            start += 1
+        }
+        dictation = NSRange(location: start, length: 0)
+    }
+
+    /// Show what was heard: settled text in full colour, the rest lighter.
+    func updateDictation(finalized: String, volatile: String) {
+        guard let range = dictation, let storage = text.textStorage else { return }
+        let new = NSMutableAttributedString(string: finalized, attributes: Self.attributes(.labelColor))
+        new.append(NSAttributedString(string: volatile, attributes: Self.attributes(.tertiaryLabelColor)))
+        if !Motion.reduced {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = 0.12
+            text.wantsLayer = true
+            text.layer?.add(fade, forKey: "dictation")
+        }
+        applyingDictation = true
+        storage.replaceCharacters(in: range, with: new)
+        applyingDictation = false
+        dictation = NSRange(location: range.location, length: new.length)
+        text.setSelectedRange(NSRange(location: range.location + new.length, length: 0))
+        text.needsDisplay = true
+        onHeightChange()
+        text.scrollRangeToVisible(text.selectedRange())
+    }
+
+    func endDictation() {
+        guard let range = dictation else { return }
+        dictation = nil
+        text.textStorage?.addAttributes(Self.attributes(.labelColor), range: range)
+        text.typingAttributes = Self.attributes(.labelColor)
+    }
+
+    // MARK: Delegate
+
+    func textDidChange(_ notification: Notification) {
+        text.needsDisplay = true
+        onHeightChange()
+        if !applyingDictation { onEdit() }
+    }
+
+    func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        // Input methods handle these keys first while composing, so they only
+        // get here when they are meant for the bar.
+        switch selector {
+        case #selector(NSResponder.insertNewline(_:)):
+            // Holding Enter must not send twice.
+            if NSApp.currentEvent?.type == .keyDown, NSApp.currentEvent?.isARepeat == true { return true }
+            if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
+                textView.insertNewlineIgnoringFieldEditor(nil)
+            } else {
+                onSubmit()
+            }
+            return true
+        case #selector(NSResponder.cancelOperation(_:)):
+            onCancel()
+            return true
+        default:
+            return false
+        }
+    }
+
+    // MARK: Style
+
+    private static let paragraph: NSParagraphStyle = {
+        let p = NSMutableParagraphStyle()
+        p.minimumLineHeight = lineHeight
+        p.maximumLineHeight = lineHeight
+        return p
+    }()
+
+    static func attributes(_ color: NSColor) -> [NSAttributedString.Key: Any] {
+        [.font: font, .foregroundColor: color, .paragraphStyle: paragraph, .baselineOffset: 1.5]
+    }
+}
+
+private final class PromptTextView: NSTextView {
+    var placeholder = ""
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard string.isEmpty, !hasMarkedText() else { return }
+        (placeholder as NSString).draw(
+            in: NSRect(origin: textContainerOrigin, size: bounds.size),
+            withAttributes: PromptView.attributes(.placeholderTextColor)
+        )
+    }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        needsDisplay = true
+    }
+
+    /// The panel floats over other apps, so the menu bar isn't there to
+    /// handle the usual editing keys.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        EditingKeys.perform(event, on: self) || super.performKeyEquivalent(with: event)
+    }
+}
+
+/// ⌘C and friends for text in a panel whose app has no visible menu bar.
+enum EditingKeys {
+    static func perform(_ event: NSEvent, on view: NSTextView) -> Bool {
+        guard view.window?.firstResponder === view else { return false }
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        switch (flags, key) {
+        case (.command, "c"): view.copy(nil)
+        case (.command, "x") where view.isEditable: view.cut(nil)
+        case (.command, "v") where view.isEditable: view.pasteAsPlainText(nil)
+        case (.command, "a"): view.selectAll(nil)
+        case (.command, "z") where view.isEditable: view.undoManager?.undo()
+        case ([.command, .shift], "z") where view.isEditable: view.undoManager?.redo()
+        default: return false
+        }
+        return true
+    }
+}
