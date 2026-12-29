@@ -14,8 +14,10 @@ public struct Profile: Codable, Sendable, Equatable {
     public var shell: String?
     public var `protocol`: Transport?
     /// Minutes since the last message for which a new one goes on with the
-    /// same session. Without it, every prompt starts a new one. ACP only.
+    /// same session. Without it, or at 0, every prompt starts a new one. ACP only.
     public var sessionTimeout: Int?
+    /// What a new ACP profile starts with.
+    public static let defaultSessionTimeout = 60
 
     public init(name: String, cwd: String = "~", run: String, openWith: String? = nil, shell: String? = nil, protocol: Transport? = nil, sessionTimeout: Int? = nil) {
         self.name = name

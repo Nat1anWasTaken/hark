@@ -16,6 +16,7 @@ private func temporary() -> ProfileStore {
     for e in entries { #expect(throws: Never.self) { try e.result.get() } }
     #expect(try s.load("claude-code").openWith == Opener.preferred.command)
     #expect(try s.load("opencode").protocol == .acp)
+    #expect(try s.load("opencode").sessionTimeout == 60)
     let reply = try s.load("claude-reply").run
     #expect(reply.contains("-- \"$PROMPT\" | \njq -rj"))
     #expect(reply.contains(#"then "\n\n→ \(.content_block.name)\n\n""#))

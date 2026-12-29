@@ -129,7 +129,7 @@ private func methods(_ agent: FakeAgent) throws -> [String] {
     #expect(memory.session(of: "a", p, now: start + 500) == nil)
 
     var always = p
-    always.sessionTimeout = nil
+    always.sessionTimeout = 0
     memory.add(.session("t"), about: "a", always, now: start)
     #expect(memory.session(of: "a", p, now: start) == nil)
 }

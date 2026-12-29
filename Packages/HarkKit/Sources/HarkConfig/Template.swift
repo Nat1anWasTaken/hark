@@ -1,4 +1,5 @@
 import AppKit
+import Launch
 
 /// Ready-made profiles, and ways to open a terminal.
 public struct Template: Sendable, Identifiable {
@@ -48,6 +49,8 @@ public struct Template: Sendable, Identifiable {
               run: 'exec opencode acp',
               // 需要允許的操作會在 Hark 裡問你。
               protocol: "acp",
+              // 幾分鐘內的新訊息會沿用同一個對話。設成 0，每次都是新對話。
+              sessionTimeout: \(Profile.defaultSessionTimeout),
             }
 
             """),

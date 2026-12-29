@@ -173,7 +173,8 @@ private struct ProfileEditor: View {
         }
         .onChange(of: place) { _, new in
             draft.protocol = new == .acp ? .acp : nil
-            if new != .acp { draft.sessionTimeout = nil }
+            // One that already uses ACP keeps what its file says, even if that's nothing.
+            draft.sessionTimeout = new != .acp ? nil : saved.protocol == .acp ? saved.sessionTimeout : Profile.defaultSessionTimeout
             switch new {
             case .bar, .acp: draft.openWith = nil
             case .opener(let command): draft.openWith = command
