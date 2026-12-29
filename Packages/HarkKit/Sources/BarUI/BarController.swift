@@ -66,6 +66,11 @@ public final class BarController: NSObject, NSWindowDelegate {
     /// A result that came in while hidden; keep it for the next showing.
     private var unseen = false
     public private(set) var isShown = false
+    /// Not shown, but still there as a ball, because an
+    /// agent is at work or has something to say.
+    public private(set) var isBall = false
+    /// Tests turn this off, so nothing comes up on the screen.
+    var appears = true
     public var isRunning: Bool { phase == .running }
     private enum Dictation { case off, listening, settling }
     private var dictation = Dictation.off
@@ -103,6 +108,7 @@ public final class BarController: NSObject, NSWindowDelegate {
             guard let self else { return }
             self.setListening(!self.isListening)
         }
+        view.ball.onPress = { [weak self] in self?.show() }
         view.permission.onAnswer = { [weak self] in self?.answer($0, $1) }
         refresh()
         // Lay out and render once now, so the first showing is as quick as
@@ -119,10 +125,15 @@ public final class BarController: NSObject, NSWindowDelegate {
     public func show() {
         if !unseen { turnToConversation() }
         unseen = false
+        panel.takesKeys = true
         view.prompt.placeholder = placeholder()
-        if !isShown {
+        if isBall {
+            completion.ask()
+            grow()
+        } else if !isShown {
             isShown = true
             completion.ask()
+            view.setBall(false, animated: false)
             place()
             view.snap()
             if !panel.isVisible { panel.alphaValue = 0 }
@@ -131,20 +142,43 @@ public final class BarController: NSObject, NSWindowDelegate {
         }
         // First, so that the text is there for the very first key.
         view.prompt.focus()
+        guard appears else { return }
         guard takesFocus else { panel.orderFrontRegardless(); return }
         panel.makeKeyAndOrderFront(nil)
     }
 
+    /// Close the bar, or leave a ball if an agent is still at work.
     public func hide() {
         guard isShown else { return }
         isShown = false
         setListening(false)
+        if phase == .running, !isStopping {
+            isBall = true
+            panel.giveUpKeys()
+            view.setBall(true)
+            return
+        }
+        leave()
+    }
+
+    private func leave() {
+        isBall = false
         view.animateScale(shown: false)
         fade(to: 0, Motion.hideFade) { [weak self] in
-            guard let self, !self.isShown else { return }
+            guard let self, !self.isShown, !self.isBall else { return }
             self.panel.orderOut(nil)
+            self.view.setBall(false, animated: false)
             self.view.loop.stop()
         }
+    }
+
+    /// From the ball back to the bar.
+    private func grow() {
+        isBall = false
+        isShown = true
+        // The screen it was on may be gone.
+        if panel.isVisible, panel.screen == nil { place() }
+        view.setBall(false)
     }
 
     private func fade(to alpha: CGFloat, _ duration: TimeInterval, then: (@MainActor () -> Void)? = nil) {
@@ -163,10 +197,15 @@ public final class BarController: NSObject, NSWindowDelegate {
         let (frame, maxHeight) = position.place(in: screen.visibleFrame, tallest: self.maxHeight())
         panel.setFrame(frame, display: false)
         view.growsUp = position.growsUp
+        view.side = position.side
         view.maxHeight = maxHeight
     }
 
     public func windowDidResignKey(_ notification: Notification) { hide() }
+
+    public func windowDidChangeOcclusionState(_ notification: Notification) {
+        view.isSeen = panel.occlusionState.contains(.visible)
+    }
 
     // MARK: Keys
 
@@ -225,6 +264,7 @@ public final class BarController: NSObject, NSWindowDelegate {
             phase = .running
             keepsPrompt = false
             isStopping = false
+            view.ball.show(.working)
             refresh()
             following = Task { [weak self] in
                 var last: RunEvent?
@@ -257,7 +297,7 @@ public final class BarController: NSObject, NSWindowDelegate {
         case .permission(let request):
             questions.append(request)
             showQuestion()
-            if !isShown { onHiddenEvent(.permission(prompt: sent, title: request.title)) }
+            if !isShown, !isBall { onHiddenEvent(.permission(prompt: sent, title: request.title)) }
         case .permissionWithdrawn(let id):
             questions.removeAll { $0.id == id }
             showQuestion()
@@ -266,15 +306,19 @@ public final class BarController: NSObject, NSWindowDelegate {
             if view.transcript.isEmpty, isStopping {
                 // Stopped before anything came of it: back to editing.
                 phase = .idle
+                if isBall { leave() }
             } else if view.transcript.isEmpty {
                 // Handed over to a terminal, or nothing to say.
                 clearRun()
-                hide()
+                if isBall { leave() } else { hide() }
+            } else if isBall {
+                unseen = true
+                let reply = MarkdownStyle.summary(view.transcript.lastReply)
+                view.ball.show(.done, reply)
+                announce(reply)
             } else if isShown {
                 view.prompt.selectAll()
-                NSAccessibility.post(element: panel, notification: .announcementRequested, userInfo: [
-                    .announcement: view.transcript.plainText, .priority: NSAccessibilityPriorityLevel.medium.rawValue,
-                ])
+                announce(view.transcript.plainText)
             } else {
                 unseen = true
                 onHiddenEvent(.finished(prompt: sent, reply: view.transcript.plainText))
@@ -283,11 +327,19 @@ public final class BarController: NSObject, NSWindowDelegate {
             ended()
             keepsPrompt = true
             fail(message)
-            if !isShown {
-                unseen = true
+            view.ball.show(.failed, message)
+            if isBall { announce(message) }
+            if !isShown { unseen = true }
+            if !isShown, !isBall {
                 onHiddenEvent(.failed(prompt: sent, message: message))
             }
         }
+    }
+
+    private func announce(_ text: String) {
+        NSAccessibility.post(element: panel, notification: .announcementRequested, userInfo: [
+            .announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+        ])
     }
 
     private func ended() {
@@ -380,6 +432,7 @@ public final class BarController: NSObject, NSWindowDelegate {
     // MARK: Permission
 
     private func showQuestion() {
+        view.ball.show(questions.isEmpty ? .working : .waiting, questions.first.map { [$0.title, $0.detail ?? ""].joined(separator: "\n") })
         if let first = questions.first {
             if view.permission.request?.id != first.id || view.footer != .permission {
                 view.permission.show(first)
@@ -507,6 +560,8 @@ public final class BarController: NSObject, NSWindowDelegate {
     public var question: PermissionRequest? { questions.first }
     public func allow() { if let q = questions.first, let o = view.permission.primary { answer(q.id, o.id) } }
     public var contents: String { [view.transcript.plainText, view.footer == .notice ? view.notice.message : ""].joined(separator: "\n") }
+    public var ballText: String { view.ball.text }
+    public func hover(_ on: Bool) { view.ball.hover(on) }
     public func press(_ key: Selector) { view.prompt.press(key) }
     public func type(_ s: String) {
         view.prompt.type(s)

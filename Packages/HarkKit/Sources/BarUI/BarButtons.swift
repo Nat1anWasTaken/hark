@@ -40,6 +40,14 @@ class RoundButton: NSView {
     override func mouseEntered(with event: NSEvent) { hovering = true; refresh() }
     override func mouseExited(with event: NSEvent) { hovering = false; refresh() }
 
+    /// Notice a pointer that was there first, or forget one that's still there.
+    func updateHover(_ possible: Bool) {
+        let over = possible && window.map { bounds.contains(convert($0.mouseLocationOutsideOfEventStream, from: nil)) } == true
+        guard over != hovering else { return }
+        hovering = over
+        refresh()
+    }
+
     override func mouseDown(with event: NSEvent) {
         guard isEnabled else { return }
         press(true)
@@ -92,6 +100,13 @@ final class SendButton: RoundButton {
     private let ring = CAShapeLayer()
     private let glyph = NSImageView()
     var isRunning = false { didSet { if isRunning != oldValue { runningChanged() } } }
+    /// Out of sight, so the ring needn't turn.
+    var isPaused = false {
+        didSet {
+            guard isPaused != oldValue else { return }
+            if isPaused { ring.removeAnimation(forKey: "spin") } else if isRunning { spin() }
+        }
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -131,12 +146,7 @@ final class SendButton: RoundButton {
         )
         setAccessibilityLabel(isRunning ? "停止" : "送出")
         if isRunning {
-            let spin = CABasicAnimation(keyPath: "transform.rotation.z")
-            spin.toValue = 2 * Double.pi
-            // Slower when motion is reduced, but still visibly working.
-            spin.duration = Motion.reduced ? 2.4 : 0.9
-            spin.repeatCount = .infinity
-            ring.add(spin, forKey: "spin")
+            if !isPaused { spin() }
         } else {
             // Let the ring fade out before it stops turning.
             DispatchQueue.main.asyncAfter(deadline: .now() + Motion.swap) { [weak self] in
@@ -145,6 +155,15 @@ final class SendButton: RoundButton {
             }
         }
         refresh()
+    }
+
+    private func spin() {
+        let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+        spin.toValue = 2 * Double.pi
+        // Slower when motion is reduced, but still visibly working.
+        spin.duration = Motion.reduced ? 2.4 : 0.9
+        spin.repeatCount = .infinity
+        ring.add(spin, forKey: "spin")
     }
 
     override func refresh() {

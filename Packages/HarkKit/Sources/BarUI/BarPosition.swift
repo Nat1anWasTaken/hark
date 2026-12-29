@@ -15,6 +15,15 @@ public enum BarPosition: String, CaseIterable, Sendable {
         }
     }
 
+    /// Where along the bar's width the ball it shrinks into is, from 0 to 1.
+    var side: CGFloat {
+        switch self {
+        case .topLeft, .bottomLeft: 0
+        case .center, .top, .bottom: 0.5
+        case .topRight, .bottomRight: 1
+        }
+    }
+
     /// Between the bar and the edges of the screen, the Dock and the menu bar.
     static let gap: CGFloat = 12
     /// Kept free on the side the bar grows towards.

@@ -4,6 +4,8 @@ import AppKit
 /// app you came from stays in front.
 final class BarPanel: NSPanel {
     var onKeyEquivalent: (NSEvent) -> Bool = { _ in false }
+    /// Off while there's nothing to type into.
+    var takesKeys = true
 
     init(size: NSSize) {
         super.init(
@@ -26,8 +28,19 @@ final class BarPanel: NSPanel {
         title = "Hark"
     }
 
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { takesKeys }
     override var canBecomeMain: Bool { false }
+
+    /// Give the keyboard back to the app in front, but stay on screen. Only a
+    /// key window that goes away does that, so another one does.
+    func giveUpKeys() {
+        takesKeys = false
+        guard isKeyWindow else { return }
+        let other = BarPanel(size: NSSize(width: 1, height: 1))
+        other.alphaValue = 0
+        other.makeKeyAndOrderFront(nil)
+        other.orderOut(nil)
+    }
 
     /// The empty margin may reach past the edges of the screen.
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }

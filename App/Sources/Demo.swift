@@ -34,6 +34,7 @@ final class Demo {
         case "tour": Task { await tour() }
         case "look": Task { await look() }
         case "commands": Task { await commands() }
+        case "ball": Task { await ball() }
         default: break
         }
     }
@@ -178,6 +179,45 @@ final class Demo {
         NSApp.terminate(nil)
     }
 
+    /// Into the ball and back. `HARK_REST` is how long it stays one, to
+    /// measure what that costs.
+    private func ball() async {
+        let env = ProcessInfo.processInfo.environment
+        await pause(0.4)
+        if env["HARK_KEYS"] != nil { bar.takesFocus = true }
+        bar.show(); bar.type("這個 repo 的測試怎麼跑？"); bar.submit()
+        await pause(1.2); report("running")
+        print("keyboard in the bar:", NSApp.keyWindow != nil)
+        bar.hide(); await pause(0.12); await shot("b0-shrinking")
+        await pause(0.8); await shot("b1-ball")
+        bar.hover(true); await pause(0.6); await shot("b1-hover"); bar.hover(false)
+        print("keyboard in the ball:", NSApp.keyWindow != nil)
+        bar.takesFocus = false
+        bar.show(); await pause(0.12); await shot("b2-growing")
+        bar.hide(); bar.show(); bar.hide(); await pause(1); report("interrupted")
+        while bar.isRunning { await pause(0.1) }
+        await pause(1); await shot("b3-reply")
+        print("opened itself:", bar.isShown, "says:", bar.ballText)
+        bar.hover(true); await pause(0.5); await shot("b3-hover"); bar.hover(false)
+        bar.show(); await pause(0.8); await shot("b3-open")
+        bar.hide(); await pause(0.4)
+        bar.show(); bar.type("permission"); bar.submit(); bar.hide()
+        await pause(1.6); await shot("b4-question")
+        if let rest = env["HARK_REST"].flatMap(Double.init) {
+            bar.show(); await pause(0.6); bar.allow()
+            while bar.isRunning { await pause(0.1) }
+            bar.type("sleep"); bar.submit(); await pause(0.3); bar.hide(); await pause(1); report("before rest")
+            var from = rusage(), to = rusage()
+            getrusage(RUSAGE_SELF, &from)
+            await pause(rest)
+            getrusage(RUSAGE_SELF, &to)
+            func ms(_ r: rusage) -> Double { Double(r.ru_utime.tv_sec + r.ru_stime.tv_sec) * 1000 + Double(r.ru_utime.tv_usec + r.ru_stime.tv_usec) / 1000 }
+            print(String(format: "ball for %.0f s: %.1f ms of CPU, %d frames", rest, ms(to) - ms(from), frames.count))
+        }
+        fflush(stdout)
+        NSApp.terminate(nil)
+    }
+
     private func tour() async {
         await pause(0.8)
         let t0 = CACurrentMediaTime()
@@ -247,6 +287,9 @@ final class Demo {
                 .emit(.text("測試都通過了。")),
                 .emit(.finished),
             ]
+        }
+        if prompt.contains("sleep") {
+            return (0..<4000).flatMap { [.emit(.text("word \($0) ")), .wait(.milliseconds(50))] }
         }
         let reply = """
         在根目錄執行 `make test` 就會跑完**所有**測試。

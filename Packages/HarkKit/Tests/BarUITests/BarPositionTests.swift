@@ -58,3 +58,33 @@ private let screens = [
     #expect(up ? notice.maxY <= prompt.minY : reply.minY >= prompt.maxY)
     #expect(up ? v.surface.maxY == empty.maxY : v.surface.minY == empty.minY)
 }
+
+/// The ball stays in the corner the bar is in, and nothing else goes on.
+@Test(arguments: BarPosition.allCases) func theBallIsWhereTheBarWas(_ position: BarPosition) {
+    let v = BarView(frame: NSRect(x: 0, y: 0, width: BarView.width + 2 * BarView.margin, height: 640))
+    v.growsUp = position.growsUp
+    v.side = position.side
+    v.layoutSubtreeIfNeeded()
+    v.snap()
+    let bar = v.surface
+    v.setBall(true)
+    let ball = v.surface
+    #expect(ball.size == NSSize(width: Ball.diameter, height: Ball.diameter) && bar.contains(ball))
+    #expect(position.growsUp ? ball.maxY == bar.maxY : ball.minY == bar.minY)
+    #expect(ball.midX == bar.midX || ball.minX == bar.minX || ball.maxX == bar.maxX)
+    #expect(v.ball.isMoving && !v.loop.isRunning)
+
+    v.transcript.add(.text("one\n\ntwo"))
+    #expect(!v.transcript.isDrained, "kept for later")
+    #expect(v.transcript.lastReply == "one\n\ntwo")
+    v.ball.show(.done, String(repeating: "word ", count: 200))
+    let card = v.surface
+    #expect(bar.minX <= card.minX && card.maxX <= bar.maxX && card.width > 200 && card.height < 100)
+    #expect(position.growsUp ? card.maxY == bar.maxY : card.minY == bar.minY)
+    v.ball.show(.done, String(repeating: "line\n", count: 20))
+    #expect(v.surface.height < 100, "however many paragraphs")
+    #expect(!v.ball.isMoving)
+    v.setBall(false)
+    #expect(v.transcript.isDrained && v.surface.height > bar.height && v.surface.width == bar.width)
+    #expect(!v.ball.isMoving)
+}

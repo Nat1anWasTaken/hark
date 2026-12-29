@@ -29,6 +29,10 @@ final class BarView: NSView {
     private let stage = FlippedView()
     private let glass = NSGlassEffectView()
     private let content = FlippedView()
+    /// Everything but the ball. Keeps its size and place while the surface
+    /// shrinks around it.
+    private let sheet = FlippedView()
+    let ball = Ball()
     private let line = NSView()
     /// Between the menu and the reply.
     private let menuLine = NSView()
@@ -42,6 +46,15 @@ final class BarView: NSView {
     private var replyHeight = Spring(0, Motion.resize)
     private var footerHeight = Spring(0, Motion.resize)
     private var menuHeight = Spring(0, Motion.menu)
+    /// How much narrower than the bar the surface is.
+    private var shrink = Spring(0, Motion.ball)
+    /// The ball, or the card it has become.
+    private var ballWidth = Spring(Ball.diameter, Motion.ball)
+    private var ballHeight = Spring(Ball.diameter, Motion.ball)
+    private static let shrunk = width - Ball.diameter
+    private(set) var isBall = false
+    /// Done shrinking: nothing but the ball is there to see.
+    private var isResting = false
     private var menuContent: CGFloat = 0
     private var footerContent: CGFloat = 0
     private(set) lazy var loop = FrameLoop(view: self) { [weak self] in self?.tick($0) ?? false }
@@ -49,6 +62,8 @@ final class BarView: NSView {
     var maxHeight: CGFloat = 560 { didSet { if maxHeight != oldValue { retarget() } } }
     /// The prompt keeps its place at the bottom, with everything else above.
     var growsUp = false { didSet { if growsUp != oldValue { place() } } }
+    /// Where along the width the ball is, from 0 to 1.
+    var side: CGFloat = 0.5 { didSet { if side != oldValue { place() } } }
 
     override var isFlipped: Bool { true }
 
@@ -71,7 +86,12 @@ final class BarView: NSView {
         line.alphaValue = 0
         menuLine.wantsLayer = true
         menuLine.alphaValue = 0
-        for v in [replySpace, footerSpace, menuSpace, prompt, mic, send, line, menuLine, copyButton] { content.addSubview(v) }
+        for v in [replySpace, footerSpace, menuSpace, prompt, mic, send, line, menuLine, copyButton] { sheet.addSubview(v) }
+        content.addSubview(sheet)
+        content.addSubview(ball)
+        ball.isHidden = true
+        ball.onResize = { [weak self] in self?.ballResized() }
+        ball.onHover = { [weak self] in self?.swell($0) }
         replySpace.clipsToBounds = true
         footerSpace.clipsToBounds = true
         menuSpace.clipsToBounds = true
@@ -118,7 +138,7 @@ final class BarView: NSView {
     /// Leave a picture of a view behind that fades while the surface closes
     /// over it, so that nothing just vanishes.
     private func fadeOut(_ view: NSView) {
-        guard window?.isVisible == true, !view.isHidden, view.frame.height > 1,
+        guard window?.isVisible == true, !isResting, !view.isHidden, view.frame.height > 1,
               let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
         view.cacheDisplay(in: view.bounds, to: rep)
         let image = NSImage(size: view.bounds.size)
@@ -154,6 +174,8 @@ final class BarView: NSView {
 
     /// Work out where the heights should end up, then animate there.
     func retarget() {
+        // Nobody sees it; growing back works it all out.
+        guard !isResting else { return }
         promptHeight.target = prompt.fittingHeight(width: promptWidth)
         footerContent = switch footer {
         case .permission: permission.arrange(width: innerWidth)
@@ -177,25 +199,89 @@ final class BarView: NSView {
 
     private static let replyPadding: CGFloat = 32 // 14 above, 18 below
 
-    func snap() {
+    /// Shrink into the ball, or grow back into the bar.
+    func setBall(_ on: Bool, animated: Bool = true) {
+        guard on != isBall || !animated else { return }
+        isBall = on
+        shrink.target = on ? Self.shrunk : 0
+        if on {
+            ballWidth = Spring(ball.size.width, Motion.ball)
+            ballHeight = Spring(ball.size.height, Motion.ball)
+        }
+        if !on, isResting {
+            rest(false)
+            // One movement, straight to the size it needs by now.
+            retarget()
+            snapHeights()
+        }
+        if !animated || Motion.reduced || window?.isVisible != true { shrink.snap() }
+        place()
+        if on, shrink.settled { rest(true) } else { loop.start() }
+    }
+
+    private func ballResized() {
+        guard isBall else { return }
+        ballWidth.target = ball.size.width
+        ballHeight.target = ball.size.height
+        if Motion.reduced || window?.isVisible != true {
+            ballWidth.snap()
+            ballHeight.snap()
+            place()
+        } else {
+            loop.start()
+        }
+    }
+
+    /// Stop everything that would go on behind the ball.
+    private func rest(_ on: Bool) {
+        guard on != isResting else { return }
+        isResting = on
+        ball.updateHover(on)
+        sheet.isHidden = on
+        send.isPaused = on
+        transcript.isPaused = on
+        ball.isActive = on && isSeen
+        updateTrackingAreas()
+    }
+
+    /// Off while the screen is locked or asleep.
+    var isSeen = true { didSet { ball.isActive = isResting && isSeen } }
+
+    private func snapHeights() {
         promptHeight.snap()
         replyHeight.snap()
         footerHeight.snap()
         menuHeight.snap()
+    }
+
+    func snap() {
+        snapHeights()
         place()
         loop.start()
     }
 
     private func tick(_ dt: CGFloat) -> Bool {
+        ballWidth.step(dt)
+        ballHeight.step(dt)
+        let resizing = !ballWidth.settled || !ballHeight.settled
+        if isResting {
+            place()
+            return resizing
+        }
         if transcript.flush() { retarget() }
         promptHeight.step(dt)
         replyHeight.step(dt)
         footerHeight.step(dt)
         menuHeight.step(dt)
+        shrink.step(dt)
         place()
+        if isBall, shrink.settled {
+            rest(true)
+            return resizing
+        }
         let scrolling = transcript.tick(dt)
         let choosing = commandMenu.tick(dt)
-        return scrolling || choosing || ![promptHeight, replyHeight, footerHeight, menuHeight].allSatisfy(\.settled)
+        return scrolling || choosing || ![promptHeight, replyHeight, footerHeight, menuHeight, shrink].allSatisfy(\.settled)
     }
 
     // MARK: Layout
@@ -222,8 +308,32 @@ final class BarView: NSView {
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        glass.frame = NSRect(x: Self.margin, y: growsUp ? bounds.height - Self.margin - total : Self.margin, width: Self.width, height: total)
+        let full = NSRect(x: Self.margin, y: growsUp ? bounds.height - Self.margin - total : Self.margin, width: Self.width, height: total)
+        let small = NSRect(
+            x: full.minX + (Self.width - ballWidth.value) * side, y: growsUp ? full.maxY - ballHeight.value : full.minY,
+            width: ballWidth.value, height: ballHeight.value
+        )
+        let part = shrink.value / Self.shrunk
+        func between(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * part }
+        let surface = part == 0 ? full : NSRect(
+            x: between(full.minX, small.minX), y: between(full.minY, small.minY),
+            width: between(full.width, small.width), height: between(full.height, small.height)
+        )
+        let radius = between(Self.radius, Ball.diameter / 2)
+        glass.frame = surface
+        if glass.cornerRadius != radius {
+            glass.cornerRadius = radius
+            content.layer?.cornerRadius = radius
+        }
+        content.layer?.cornerCurve = part == 1 && ballWidth.value == Ball.diameter ? .circular : .continuous
         content.frame = glass.bounds
+        sheet.frame = NSRect(origin: NSPoint(x: full.minX - surface.minX, y: full.minY - surface.minY), size: full.size)
+        // Gone before the surface cuts deep into the text.
+        sheet.alphaValue = min(1, max(0, 1 - part * 2))
+        ball.isHidden = part < 0.5
+        ball.isEnabled = isBall
+        ball.alphaValue = min(1, max(0, part * 2 - 1))
+        ball.frame = NSRect(x: (surface.width - small.width) / 2, y: (surface.height - small.height) / 2, width: small.width, height: small.height)
         prompt.frame = NSRect(x: Self.inset, y: barTop + Self.promptPadding, width: promptWidth, height: ph)
         let by = barTop + bar - 30 - RoundButton.size / 2
         send.setFrameOrigin(NSPoint(x: Self.width - 14 - RoundButton.size, y: by))
@@ -274,9 +384,11 @@ final class BarView: NSView {
     func animateScale(shown: Bool, completion: (() -> Void)? = nil) {
         guard let layer = stage.layer, !Motion.reduced else { completion?(); return }
         let from = layer.presentation()?.transform ?? layer.transform
-        let to = shown ? CATransform3DIdentity : scaled(Motion.showScale)
+        let c = CGPoint(x: bounds.midX, y: growsUp ? bounds.height - Self.margin - 30 : Self.margin + 30)
+        let small = Self.scaled(Motion.showScale, about: c)
+        let to = shown ? CATransform3DIdentity : small
         let a = Motion.showSpring("transform")
-        a.fromValue = shown && layer.animation(forKey: "scale") == nil ? scaled(Motion.showScale) : from
+        a.fromValue = shown && layer.animation(forKey: "scale") == nil ? small : from
         a.toValue = to
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -286,9 +398,24 @@ final class BarView: NSView {
         completion?()
     }
 
-    /// Scaled about the middle of the prompt, where the eye is.
-    private func scaled(_ s: CGFloat) -> CATransform3D {
-        let c = CGPoint(x: bounds.midX, y: growsUp ? bounds.height - Self.margin - 30 : Self.margin + 30)
+    /// The ball, glass and all, comes towards the pointer.
+    private func swell(_ on: Bool) {
+        guard let layer = stage.layer, !Motion.reduced else { return }
+        let to = on ? Self.scaled(1 + Motion.swell / glass.frame.width, about: CGPoint(x: glass.frame.midX, y: glass.frame.midY)) : CATransform3DIdentity
+        let a = CASpringAnimation(perceptualDuration: 0.28, bounce: on ? 0.3 : 0.1)
+        a.keyPath = "transform"
+        a.fromValue = layer.presentation()?.transform ?? layer.transform
+        a.toValue = to
+        a.duration = a.settlingDuration
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.transform = to
+        layer.add(a, forKey: "scale")
+        CATransaction.commit()
+    }
+
+    /// Scaled about the middle of the prompt, where the eye is, or the ball.
+    private static func scaled(_ s: CGFloat, about c: CGPoint) -> CATransform3D {
         let a = CATransform3DConcat(CATransform3DMakeTranslation(-c.x, -c.y, 0), CATransform3DMakeScale(s, s, 1))
         return CATransform3DConcat(a, CATransform3DMakeTranslation(c.x, c.y, 0))
     }
@@ -298,6 +425,9 @@ final class BarView: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
+        // It covers far more than the ball, and would wake Hark for every
+        // move of the pointer there.
+        guard !isResting else { return }
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
     }
 
@@ -305,7 +435,7 @@ final class BarView: NSView {
     override func mouseExited(with event: NSEvent) { pointer(at: nil) }
 
     private func pointer(at p: NSPoint?) {
-        let over = p.map { content.convert($0, from: self) }.map {
+        let over = p.map { sheet.convert($0, from: self) }.map {
             replySpace.frame.contains($0)
         } ?? false
         let alpha: CGFloat = over && !transcript.plainText.isEmpty ? 1 : 0

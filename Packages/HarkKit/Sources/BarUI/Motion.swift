@@ -7,6 +7,8 @@ enum Motion {
     static let resize = (response: CGFloat(0.36), damping: CGFloat(0.88))
     /// The menu, which has to keep up with typing.
     static let menu = (response: CGFloat(0.28), damping: CGFloat(0.92))
+    /// The bar shrinking into a ball and growing back.
+    static let ball = (response: CGFloat(0.40), damping: CGFloat(0.92))
     /// Scrolling along with new text.
     static let follow = (response: CGFloat(0.45), damping: CGFloat(1.0))
 
@@ -34,6 +36,12 @@ enum Motion {
     /// Enough for the small bars, which move for as long as someone talks.
     /// Each frame costs the window server a redraw of the glass around them.
     static let calm = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+
+    /// The comet's way round the ball, and how often it sets out.
+    static let turn: TimeInterval = 1.4
+    static let turnEvery: TimeInterval = 2.8
+    /// How much wider it gets under the pointer.
+    static let swell: CGFloat = 6
 
     static var reduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 

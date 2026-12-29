@@ -306,3 +306,74 @@ private func reopen(_ h: Harness) {
     #expect(v.isDrained && v.plainText.hasSuffix("99999"))
     #expect(longest < 0.25, "\(longest)")
 }
+
+// MARK: The ball
+
+/// A bar that's open as far as it knows, with nothing on the screen.
+private func opened(_ steps: [ScriptedSession.Step]) -> Harness {
+    let h = Harness(steps)
+    h.bar.appears = false
+    h.bar.readingTime = 0
+    h.bar.show()
+    h.bar.type("go")
+    return h
+}
+
+@Test func closingLeavesABallOnlyWhileWorking() async {
+    let h = opened([.wait(.seconds(60))])
+    h.bar.hide()
+    #expect(!h.bar.isBall && !h.bar.isShown)
+    h.bar.show()
+    h.bar.submit()
+    h.bar.hide()
+    #expect(h.bar.isBall && !h.bar.isShown)
+    h.bar.hide()
+    #expect(h.bar.isBall)
+    h.bar.show()
+    #expect(!h.bar.isBall && h.bar.isShown)
+    h.bar.stop()
+    h.bar.hide()
+    #expect(!h.bar.isBall, "it was told to stop")
+}
+
+@Test func theBallSaysTheLastReplyButStaysClosed() async {
+    let step = Activity(id: "1", title: "look", state: .done)
+    let h = opened([.wait(.milliseconds(30)), .emit(.text("Let me look.")), .emit(.activity(step)), .emit(.text("## All **good**\n\n```\nok\n```")), .emit(.finished)])
+    h.bar.submit()
+    h.bar.hide()
+    await h.wait { !h.bar.isRunning }
+    #expect(h.bar.isBall && !h.bar.isShown)
+    #expect(h.bar.ballText == "All good\nok")
+    #expect(h.hidden.isEmpty, "it's on the screen already")
+    h.bar.show()
+    #expect(h.bar.isShown && !h.bar.isBall && h.bar.contents.contains("Let me look."))
+    h.bar.hide()
+    #expect(!h.bar.isShown && !h.bar.isBall)
+}
+
+@Test func theBallSaysErrorsAndQuestions() async {
+    let failing = opened([.wait(.milliseconds(20)), .emit(.failed("no"))])
+    failing.bar.submit()
+    failing.bar.hide()
+    await failing.wait { !failing.bar.isRunning }
+    #expect(failing.bar.isBall && failing.bar.ballText == "no")
+
+    let asking = opened([.wait(.milliseconds(20)), .emit(.permission(question("p"))), .wait(.seconds(60))])
+    asking.bar.submit()
+    asking.bar.hide()
+    await asking.wait { asking.bar.question != nil }
+    #expect(asking.bar.isBall && asking.bar.ballText == "p")
+    asking.bar.show()
+    asking.bar.allow()
+    asking.bar.hide()
+    #expect(asking.bar.isBall && asking.bar.ballText.isEmpty, "back to work")
+    asking.bar.stop()
+}
+
+@Test func theBallGoesAwayWhenThereIsNothingToSay() async {
+    let h = opened([.wait(.milliseconds(20)), .emit(.finished)])
+    h.bar.submit()
+    h.bar.hide()
+    await h.wait { !h.bar.isRunning }
+    #expect(!h.bar.isBall && !h.bar.isShown)
+}

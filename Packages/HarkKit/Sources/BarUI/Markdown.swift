@@ -86,6 +86,16 @@ struct MarkdownStyle {
         return inline(line, font: body, paragraph: paragraph())
     }
 
+    /// The start of a text without its markup or blank lines, for where there's
+    /// little room.
+    static func summary(_ text: String) -> String {
+        text.prefix(600).split(whereSeparator: \.isNewline)
+            .filter { fenceMarker(String($0)) == nil }
+            .map { line(String($0)).string.replacingOccurrences(of: "\t", with: " ").trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+    }
+
     static func plain(_ s: String) -> NSAttributedString {
         NSAttributedString(string: s, attributes: [.font: body, .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph()])
     }

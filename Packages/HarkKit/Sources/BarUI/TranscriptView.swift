@@ -50,13 +50,28 @@ final class ActivityRow: NSView {
         icon.removeAllSymbolEffects()
         if first { icon.image = image } else { icon.setSymbolImage(image, contentTransition: .replace.downUp) }
         icon.contentTintColor = color
-        if activity.state == .running, !Motion.reduced { icon.addSymbolEffect(.rotate, options: .repeat(.continuous)) }
+        if !isPaused { turn() }
         label.setAccessibilityValue(activity.state == .running ? "進行中" : activity.state == .done ? "完成" : "失敗")
+    }
+
+    /// Out of sight, so the icon needn't turn.
+    var isPaused = false {
+        didSet {
+            guard isPaused != oldValue else { return }
+            if isPaused { icon.removeAllSymbolEffects() } else { turn() }
+        }
+    }
+
+    private func turn() {
+        if state == .running, !Motion.reduced { icon.addSymbolEffect(.rotate, options: .repeat(.continuous)) }
     }
 
     /// The run is over: nothing is in progress any more.
     func settle() {
-        if state == .running { icon.removeAllSymbolEffects(); icon.contentTintColor = .tertiaryLabelColor }
+        guard state == .running else { return }
+        state = nil
+        icon.removeAllSymbolEffects()
+        icon.contentTintColor = .tertiaryLabelColor
     }
 }
 
@@ -117,6 +132,27 @@ final class TranscriptView: NSView {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// What the agent said last, after all its steps, including what isn't
+    /// shown yet.
+    var lastReply: String {
+        var said = "", before = "", known = Set(rows.keys)
+        func step() {
+            if said.contains(where: { !$0.isWhitespace }) { before = said }
+            said = ""
+        }
+        for block in blocks { if case .text(let t) = block { said = t.raw } else { step() } }
+        for event in buffer {
+            switch event {
+            case .text(let s): said += s
+            case .rewriteLine(let s): said = said.prefix(upTo: said.lastIndex(of: "\n").map(said.index(after:)) ?? said.startIndex) + s
+            case .activity(let a): if known.insert(a.id).inserted { step() }
+            default: break
+            }
+        }
+        step()
+        return before
+    }
+
     var isEmpty: Bool { blocks.isEmpty && buffer.isEmpty }
     /// Whether everything that came in is shown.
     var isDrained: Bool { buffer.isEmpty }
@@ -135,6 +171,15 @@ final class TranscriptView: NSView {
         updateMask()
     }
 
+    /// Out of sight: what comes in is only kept, until this is turned off.
+    var isPaused = false {
+        didSet {
+            guard isPaused != oldValue else { return }
+            rows.values.forEach { $0.isPaused = isPaused }
+            if !isPaused { flush() }
+        }
+    }
+
     /// Queue text or an activity; it's shown on the next frame.
     func add(_ event: RunEvent) {
         switch (buffer.last, event) {
@@ -143,7 +188,7 @@ final class TranscriptView: NSView {
         case (.rewriteLine?, .rewriteLine): buffer[buffer.count - 1] = event
         default: buffer.append(event)
         }
-        needsFrames()
+        if !isPaused { needsFrames() }
     }
 
     /// Show a reply that's already over.
@@ -163,7 +208,7 @@ final class TranscriptView: NSView {
 
     /// Show what's queued. Returns whether the content changed height.
     @discardableResult func flush() -> Bool {
-        guard !buffer.isEmpty else { return false }
+        guard !buffer.isEmpty, !isPaused else { return false }
         // A lot of output is laid out over several frames, so it never holds
         // up the animations or the keyboard.
         let limit = CACurrentMediaTime() + 0.006
