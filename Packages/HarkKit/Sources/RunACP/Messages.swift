@@ -1,4 +1,5 @@
 import Foundation
+import RunCore
 
 // The parts of ACP version 1 that Hark uses.
 // https://agentclientprotocol.com/protocol/v1/schema
@@ -18,7 +19,27 @@ struct Initialize: Encodable {
     let clientCapabilities = Capabilities()
     var clientInfo: Implementation
 
-    struct Result: Decodable { var protocolVersion: Int }
+    struct Result: Decodable {
+        var protocolVersion: Int
+        /// The call that opens an earlier session, if there is one. Resuming
+        /// is preferred: it doesn't repeat the whole conversation first.
+        var reopen: String?
+        var canDelete: Bool
+
+        private enum Keys: CodingKey { case protocolVersion, agentCapabilities }
+        private enum Capabilities: CodingKey { case loadSession, sessionCapabilities }
+
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: Keys.self)
+            protocolVersion = try c.decode(Int.self, forKey: .protocolVersion)
+            // Anything unexpected in here only means that it can't be done.
+            let able = try? c.nestedContainer(keyedBy: Capabilities.self, forKey: .agentCapabilities)
+            let session = (try? able?.decode([String: Value].self, forKey: .sessionCapabilities)) ?? [:]
+            func has(_ name: String) -> Bool { if case .object? = session[name] { true } else { false } }
+            canDelete = has("delete")
+            reopen = has("resume") ? "session/resume" : (try? able?.decode(Bool.self, forKey: .loadSession)) == true ? "session/load" : nil
+        }
+    }
 }
 
 struct NewSession: Encodable {
@@ -30,6 +51,15 @@ struct NewSession: Encodable {
 
     struct Result: Decodable { var sessionId: String }
 }
+
+/// For `session/resume` and `session/load`.
+struct ReopenSession: Encodable {
+    var sessionId: String
+    var cwd: String
+    let mcpServers: [NewSession.Server] = []
+}
+
+struct DeleteSession: Encodable { var sessionId: String }
 
 struct Prompt: Encodable {
     struct Block: Encodable { let type = "text"; var text: String }
@@ -110,6 +140,7 @@ struct SessionUpdate: Decodable {
     enum Update {
         case text(String, message: String?)
         case tool(ToolCall)
+        case commands([Command])
         case other
     }
 
@@ -117,7 +148,7 @@ struct SessionUpdate: Decodable {
     var update: Update
 
     private enum Keys: CodingKey { case sessionId, update }
-    private enum UpdateKeys: CodingKey { case sessionUpdate, content, messageId }
+    private enum UpdateKeys: CodingKey { case sessionUpdate, content, messageId, availableCommands }
     private struct Content: Decodable { var type: String; var text: String? }
 
     init(from decoder: any Decoder) throws {
@@ -131,8 +162,39 @@ struct SessionUpdate: Decodable {
             update = content.type == "text" ? .text(content.text ?? "", message: id) : .other
         case "tool_call", "tool_call_update":
             update = .tool(try c.decode(ToolCall.self, forKey: .update))
+        case "available_commands_update":
+            update = .commands(Self.commands(try u.decode([Lenient<AvailableCommand>].self, forKey: .availableCommands).compactMap(\.value)))
         default:
             update = .other
+        }
+    }
+}
+
+private struct Lenient<T: Decodable>: Decodable {
+    var value: T?
+    init(from decoder: any Decoder) throws { value = try? T(from: decoder) }
+}
+
+private struct AvailableCommand: Decodable {
+    struct Input: Decodable { var hint: String? }
+    var name: String
+    var description: String?
+    var input: Input?
+}
+
+extension SessionUpdate {
+    /// More than anyone has; keeps a broken agent from filling the disk.
+    static let maxCommands = 1000
+
+    private static func commands(_ all: [AvailableCommand]) -> [Command] {
+        var seen: Set<String> = []
+        return all.prefix(maxCommands).compactMap { c in
+            let name = c.name.trimmingPrefix("/")
+            guard !name.isEmpty, name.count <= 100, !name.contains(where: \.isWhitespace), seen.insert(String(name)).inserted else { return nil }
+            // Descriptions of skills can be essays; only one line is shown.
+            let words = (c.description ?? "").prefix(600).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            let hint = c.input.map { $0.hint ?? "" }
+            return Command(name: String(name), description: String(words.prefix(300)), hint: hint.map { String($0.prefix(100)) })
         }
     }
 }

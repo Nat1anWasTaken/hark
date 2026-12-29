@@ -48,6 +48,9 @@ func promptArrivesIntact(prompt: String, shell: String) async throws {
     #expect(throws: LaunchError.self) { try Profile.parse(Data("{name:'a',run:'x',protocol:'acp',openWith:'y'}".utf8)) }
     #expect(throws: LaunchError.self) { try Profile.parse(Data("{name:'a',run:'x',shell:'/opt/homebrew/bin/fish'}".utf8)) }
     #expect(throws: LaunchError.self) { try Profile.parse(Data("{name:'a',run:'  '}".utf8)) }
+    #expect(try Profile.parse(Data("{name:'a',run:'x',protocol:'acp',sessionTimeout:15}".utf8)).sessionTimeout == 15)
+    #expect(throws: LaunchError.self) { try Profile.parse(Data("{name:'a',run:'x',sessionTimeout:15}".utf8)) }
+    #expect(throws: LaunchError.self) { try Profile.parse(Data("{name:'a',run:'x',protocol:'acp',sessionTimeout:-1}".utf8)) }
 }
 
 @Test func missingFolderIsExplained() {

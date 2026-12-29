@@ -45,9 +45,9 @@ struct FakeAgent {
         try Data(source.utf8).write(to: folder.appending(path: "agent.py"))
     }
 
-    func session(_ prompt: String = "hi") -> ACPSession {
+    func session(_ prompt: String? = "hi", resuming earlier: String? = nil, _ onNote: @escaping @Sendable (AgentNote) -> Void = { _ in }) -> ACPSession {
         let run = "/usr/bin/python3 -I '\(folder.path)/agent.py' '\(folder.path)'"
-        return ACPSession(Profile(name: "fake", cwd: "/private/tmp", run: run, protocol: .acp), prompt: prompt)
+        return ACPSession(Profile(name: "fake", cwd: "/private/tmp", run: run, protocol: .acp), prompt: prompt, resuming: earlier, onNote: onNote)
     }
 
     /// Every line the agent was sent, with sorted keys.

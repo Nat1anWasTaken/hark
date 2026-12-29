@@ -1,12 +1,21 @@
 import Foundation
 import RunCore
 
+/// Something worth remembering about an agent beyond the run.
+public enum AgentNote: Sendable, Equatable {
+    /// The prompt goes to this session, or its turn there is over.
+    case session(String)
+    case commands([Command])
+}
+
 /// One prompt over ACP, without any I/O: it takes what the agent sends and
-/// what the user does, and says what should happen.
+/// what the user does, and says what should happen. Without a prompt it only
+/// finds out which commands there are.
 struct Conversation {
     enum Effect {
         case send(Data)
         case emit(RunEvent)
+        case note(AgentNote)
         /// The last event. Nothing comes after it.
         case end(RunEvent)
     }
@@ -15,15 +24,19 @@ struct Conversation {
     /// Steps shown. More than anyone reads, few enough to stay quick.
     static let maxSteps = 500
 
-    private enum Call { case initialize, newSession, prompt }
+    private enum Call { case initialize, newSession, reopen, prompt, delete }
     private struct Question { var id: PermissionRequest.ID; var rpc: RPCID; var options: [PermissionOption] }
 
     private let directory: String
-    private let prompt: String
+    private let prompt: String?
+    /// An earlier session to go on with, if the agent still has it.
+    private let earlier: String?
     private let clientVersion: String
 
     private var peer = RPCPeer<Call>()
     private var session: String?
+    private var canDelete = false
+    private var listed = false
     private var cancelled = false
     private(set) var ended = false
 
@@ -35,9 +48,10 @@ struct Conversation {
     private var lastMessage: String?
     private var shown = 0
 
-    init(directory: String, prompt: String, clientVersion: String) {
+    init(directory: String, prompt: String?, resuming earlier: String? = nil, clientVersion: String) {
         self.directory = directory
         self.prompt = prompt
+        self.earlier = earlier
         self.clientVersion = clientVersion
     }
 
@@ -99,25 +113,51 @@ struct Conversation {
 
     private mutating func answered(_ call: Call, _ result: Result<RPCBody, RPCError>) -> [Effect] {
         do {
+            // Sessions get deleted, and then there's only starting over.
+            if call == .reopen, case .failure = result { return newSession() }
             let body = try result.get()
             switch call {
             case .initialize:
-                let version = try body.decode(Initialize.Result.self).protocolVersion
-                guard version == Initialize.version else { return end(.failed(Failure.version(version))) }
-                return [.send(peer.request(.newSession, "session/new", NewSession(cwd: directory)))]
+                let agent = try body.decode(Initialize.Result.self)
+                guard agent.protocolVersion == Initialize.version else { return end(.failed(Failure.version(agent.protocolVersion))) }
+                canDelete = agent.canDelete
+                guard let earlier, let method = agent.reopen else { return newSession() }
+                return [.send(peer.request(.reopen, method, ReopenSession(sessionId: earlier, cwd: directory)))]
             case .newSession:
-                let id = try body.decode(NewSession.Result.self).sessionId
-                session = id
-                return [.send(peer.request(.prompt, "session/prompt", Prompt(sessionId: id, prompt: [.init(text: prompt)])))]
+                return opened(try body.decode(NewSession.Result.self).sessionId)
+            case .reopen:
+                return earlier.map { opened($0) } ?? newSession()
             case .prompt:
                 let reason = try body.decode(Prompt.Result.self).stopReason
-                return end(Failure.stop(reason).map { .failed($0) } ?? .finished)
+                return (session.map { [.note(.session($0))] } ?? []) + end(Failure.stop(reason).map { .failed($0) } ?? .finished)
+            case .delete:
+                return end(.finished)
             }
         } catch let error as RPCError {
             return end(.failed(Failure.error(error)))
         } catch {
             return end(.failed(Failure.unreadable))
         }
+    }
+
+    private mutating func newSession() -> [Effect] {
+        [.send(peer.request(.newSession, "session/new", NewSession(cwd: directory)))]
+    }
+
+    /// Until now `session` was nil, so whatever a reopened session repeated
+    /// of its past wasn't shown.
+    private mutating func opened(_ id: String) -> [Effect] {
+        session = id
+        guard let prompt else { return listed ? leave(id) : [] }
+        return [.note(.session(id)), .send(peer.request(.prompt, "session/prompt", Prompt(sessionId: id, prompt: [.init(text: prompt)])))]
+    }
+
+    /// The commands are known. The session made to ask for them shouldn't
+    /// turn up among the real ones.
+    private mutating func leave(_ id: String) -> [Effect] {
+        guard canDelete else { return end(.finished) }
+        canDelete = false
+        return [.send(peer.request(.delete, "session/delete", DeleteSession(sessionId: id)))]
     }
 
     // MARK: Requests
@@ -165,11 +205,18 @@ struct Conversation {
         switch method {
         case "session/update":
             // Other sessions would be subagents; their text isn't the reply.
-            guard let update = try? body.decode(SessionUpdate.self), update.sessionId == session else { return [] }
+            guard let update = try? body.decode(SessionUpdate.self) else { return [] }
+            // Some agents say this before they've answered with the session.
+            if case .commands(let commands) = update.update, session == nil || session == update.sessionId {
+                defer { listed = true }
+                let isAll = prompt == nil && !listed
+                return [.note(.commands(commands))] + (isAll ? session.map { leave($0) } ?? [] : [])
+            }
+            guard update.sessionId == session else { return [] }
             switch update.update {
             case .text(let text, let message): return add(text, message)
             case .tool(let call): return add(call)
-            case .other: return []
+            case .commands, .other: return []
             }
         case "$/cancel_request":
             guard let id = try? body.decode(CancelRequest.self).requestId,

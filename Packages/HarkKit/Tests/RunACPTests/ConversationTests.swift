@@ -20,6 +20,7 @@ private struct Talk {
             switch $0 {
             case .send(let data): sent.append(try canonical(String(decoding: data, as: UTF8.self))); return nil
             case .emit(let event), .end(let event): return event
+            case .note: return nil
             }
         }
     }

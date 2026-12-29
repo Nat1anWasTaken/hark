@@ -4,9 +4,11 @@ import RunCore
 import Synchronization
 
 /// Runs a profile's command as an ACP agent and gives it the prompt.
+/// Without one, it asks which commands the agent has and leaves again.
 public final class ACPSession: RunSession {
     public let events: AsyncStream<RunEvent>
     private let out: AsyncStream<RunEvent>.Continuation
+    private let onNote: @Sendable (AgentNote) -> Void
 
     private struct State {
         var conversation: Conversation
@@ -18,18 +20,30 @@ public final class ACPSession: RunSession {
     /// How long the agent may take to stop by itself.
     private static let patience = Duration.seconds(3)
 
-    public init(_ profile: Profile, prompt: String, environment: LoginEnvironment = .shared, clientVersion: String = "0.1.0") {
+    /// Set in the agent's environment when there's no prompt coming, so a
+    /// wrapper script can skip what it would only do for one.
+    public static let listing = "HARK_LIST_COMMANDS"
+
+    /// - Parameter earlier: a session to go on with. A new one takes its
+    ///   place if the agent no longer has it.
+    /// - Parameter onNote: called in order, on any thread.
+    public init(
+        _ profile: Profile, prompt: String?, resuming earlier: String? = nil, environment: LoginEnvironment = .shared,
+        clientVersion: String = "0.1.0", onNote: @escaping @Sendable (AgentNote) -> Void = { _ in }
+    ) {
+        self.onNote = onNote
         (events, out) = AsyncStream.makeStream()
         let directory = URL(filePath: (profile.cwd as NSString).expandingTildeInPath).absoluteURL.path
-        state = Mutex(State(conversation: Conversation(directory: directory, prompt: prompt, clientVersion: clientVersion)))
+        state = Mutex(State(conversation: Conversation(directory: directory, prompt: prompt, resuming: earlier, clientVersion: clientVersion)))
         Task { await run(profile, prompt, environment) }
     }
 
-    private func run(_ profile: Profile, _ prompt: String, _ environment: LoginEnvironment) async {
+    private func run(_ profile: Profile, _ prompt: String?, _ environment: LoginEnvironment) async {
         do {
-            let env = await environment.values()
+            var env = await environment.values()
+            if prompt == nil { env[Self.listing] = "1" }
             if state.withLock({ $0.conversation.ended }) { return }
-            let script = try LaunchScript(profile, prompt: prompt, path: env["PATH"] ?? LoginEnvironment.fallbackPath)
+            let script = try LaunchScript(profile, prompt: prompt ?? "", path: env["PATH"] ?? LoginEnvironment.fallbackPath)
             // Normally the script deletes itself; this is for when it never ran.
             defer { script.delete() }
             let process = try ChildProcess(script.url.path, environment: env, input: true)
@@ -55,6 +69,8 @@ public final class ACPSession: RunSession {
                     state.process?.write(data)
                 case .emit(let event):
                     out.yield(event)
+                case .note(let note):
+                    onNote(note)
                 case .end(let event):
                     out.yield(event)
                     out.finish()
