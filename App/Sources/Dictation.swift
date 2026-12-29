@@ -59,6 +59,7 @@ final class Dictation {
             bar.dictationEnded(error.localizedDescription)
             return
         }
+        bar.setConnecting(true)
         session = Task { await run(provider, speech, feed) }
     }
 
@@ -84,7 +85,10 @@ final class Dictation {
             for await event in events {
                 if Task.isCancelled { return }
                 switch event {
-                case .connected: bar.showStatus(nil)
+                case .connected:
+                    bar.setConnecting(false)
+                    bar.showStatus(nil)
+                case .disconnected: bar.setConnecting(true)
                 case .interim(let t): show(text.text, t, speech)
                 case .final(let t):
                     text.add(t)

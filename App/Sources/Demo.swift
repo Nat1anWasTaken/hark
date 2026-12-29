@@ -147,8 +147,9 @@ final class Demo {
         print(String(format: "show() took %.1f ms", (CACurrentMediaTime() - t0) * 1000))
         await pause(0.6); await shot("1-empty")
         bar.setListening(true)
-        await pause(1.4); await shot("2-listening")
-        await pause(2.2); bar.setListening(false)
+        await pause(0.9); await shot("2-connecting")
+        await pause(1.1); await shot("2-listening")
+        await pause(1.6); bar.setListening(false)
         await pause(0.4); await shot("3-dictated")
         bar.type("這個專案的測試怎麼跑？\n順便看一下 CI 的設定，\n然後把結果整理成表格"); await pause(0.5); await shot("4-multiline")
         bar.type("這個 repo 的測試怎麼跑？")
@@ -170,6 +171,12 @@ final class Demo {
 
     private func dictate() {
         let words = ["幫我", "看一下", "這個 PR", "為什麼", " CI 會", "失敗"]
+        // Long enough to see it connecting.
+        bar.setConnecting(true)
+        Task {
+            await pause(1.5)
+            bar.setConnecting(false)
+        }
         Task {
             var said = ""
             for (i, w) in words.enumerated() where bar.isListening {
