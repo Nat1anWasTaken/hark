@@ -70,6 +70,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Hark was opened again while running, from Finder or by a second copy.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        // A click on the Dock icon, which is there while settings are open.
+        if settingsWindow.isOpen { settingsWindow.show(); return false }
+        openBar()
+        return false
+    }
+
     /// An agent may have work going on outside its own processes, so it's
     /// told to stop before they are.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
