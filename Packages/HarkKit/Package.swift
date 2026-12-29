@@ -7,7 +7,7 @@ let package = Package(
     name: "HarkKit",
     platforms: [.macOS(.v26)],
     products: [
-        .library(name: "HarkKit", targets: ["RunCore", "BarUI", "Launch", "RunStdout", "RunACP"]),
+        .library(name: "HarkKit", targets: ["RunCore", "BarUI", "Launch", "RunStdout", "RunACP", "Hotkeys"]),
     ],
     targets: [
         .target(name: "RunCore"),
@@ -16,9 +16,11 @@ let package = Package(
         .target(name: "Launch"),
         .target(name: "RunStdout", dependencies: ["RunCore", "Launch"]),
         .target(name: "RunACP", dependencies: ["RunCore", "Launch"]),
+        .target(name: "Hotkeys", swiftSettings: main),
         .testTarget(name: "RunCoreTests", dependencies: ["RunCore"]),
         .testTarget(name: "BarUITests", dependencies: ["BarUI", "RunCore"], swiftSettings: main),
         .testTarget(name: "LaunchTests", dependencies: ["Launch", "RunCore", "RunStdout"]),
         .testTarget(name: "RunACPTests", dependencies: ["RunACP", "RunCore", "Launch"]),
+        .testTarget(name: "HotkeysTests", dependencies: ["Hotkeys"], swiftSettings: main),
     ]
 )
