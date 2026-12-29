@@ -18,6 +18,7 @@ final class BarView: NSView {
     let transcript = TranscriptView()
     let permission = PermissionView()
     let notice = NoticeView()
+    let commandMenu = CommandMenu()
     private let copyButton = CopyButton()
 
     enum Footer { case permission, notice }
@@ -29,14 +30,19 @@ final class BarView: NSView {
     private let glass = NSGlassEffectView()
     private let content = FlippedView()
     private let line = NSView()
-    /// The space the reply and the footer have right now. They cut off what
+    /// Between the menu and the reply.
+    private let menuLine = NSView()
+    /// The space the menu, the reply and the footer have right now. They cut off what
     /// doesn't fit yet, so it never covers the prompt or each other.
+    private let menuSpace = FlippedView()
     private let replySpace = FlippedView()
     private let footerSpace = FlippedView()
 
     private var promptHeight = Spring(PromptView.lineHeight, Motion.resize)
     private var replyHeight = Spring(0, Motion.resize)
     private var footerHeight = Spring(0, Motion.resize)
+    private var menuHeight = Spring(0, Motion.menu)
+    private var menuContent: CGFloat = 0
     private var footerContent: CGFloat = 0
     private(set) lazy var loop = FrameLoop(view: self) { [weak self] in self?.tick($0) ?? false }
     /// The tallest the whole surface may get.
@@ -63,9 +69,13 @@ final class BarView: NSView {
 
         line.wantsLayer = true
         line.alphaValue = 0
-        for v in [replySpace, footerSpace, prompt, mic, send, line, copyButton] { content.addSubview(v) }
+        menuLine.wantsLayer = true
+        menuLine.alphaValue = 0
+        for v in [replySpace, footerSpace, menuSpace, prompt, mic, send, line, menuLine, copyButton] { content.addSubview(v) }
         replySpace.clipsToBounds = true
         footerSpace.clipsToBounds = true
+        menuSpace.clipsToBounds = true
+        menuSpace.addSubview(commandMenu)
         replySpace.addSubview(transcript)
         footerSpace.addSubview(permission)
         footerSpace.addSubview(notice)
@@ -76,6 +86,7 @@ final class BarView: NSView {
 
         prompt.onHeightChange = { [weak self] in self?.retarget() }
         transcript.needsFrames = { [weak self] in self?.loop.start() }
+        commandMenu.needsFrames = { [weak self] in self?.loop.start() }
         applyColours()
     }
 
@@ -132,7 +143,12 @@ final class BarView: NSView {
         let wanted = transcript.contentHeight
         // Under a reply, the reply's own padding already sets it apart.
         footerHeight.target = footer == nil ? 0 : footerContent + (wanted > 0 ? 20 : 32)
-        let room = max(80, maxHeight - bar - footerHeight.target - Self.replyPadding)
+        if commandMenu.isOpen {
+            let least = wanted > 0 ? 80 + Self.replyPadding : 0
+            menuContent = commandMenu.fittingHeight(room: maxHeight - bar - footerHeight.target - least)
+        }
+        menuHeight.target = commandMenu.isOpen ? menuContent : 0
+        let room = max(80, maxHeight - bar - menuHeight.target - footerHeight.target - Self.replyPadding)
         transcript.targetHeight = min(wanted, room)
         replyHeight.target = wanted > 0 ? transcript.targetHeight + Self.replyPadding : 0
         if Motion.reduced || window?.isVisible != true { snap() } else { loop.start() }
@@ -144,6 +160,7 @@ final class BarView: NSView {
         promptHeight.snap()
         replyHeight.snap()
         footerHeight.snap()
+        menuHeight.snap()
         place()
         loop.start()
     }
@@ -153,9 +170,11 @@ final class BarView: NSView {
         promptHeight.step(dt)
         replyHeight.step(dt)
         footerHeight.step(dt)
+        menuHeight.step(dt)
         place()
         let scrolling = transcript.tick(dt)
-        return scrolling || ![promptHeight, replyHeight, footerHeight].allSatisfy(\.settled)
+        let choosing = commandMenu.tick(dt)
+        return scrolling || choosing || ![promptHeight, replyHeight, footerHeight, menuHeight].allSatisfy(\.settled)
     }
 
     // MARK: Layout
@@ -171,12 +190,14 @@ final class BarView: NSView {
         let bar = ph + 2 * Self.promptPadding
         let reply = max(0, replyHeight.value)
         let foot = max(0, footerHeight.value)
-        let rest = reply + foot
+        let choices = max(0, menuHeight.value)
+        let rest = choices + reply + foot
         let total = bar + rest
-        // Tops of the prompt's part and of the rest. The order within the
-        // rest is the same either way: a question comes after the reply.
+        // Tops of the prompt's part, the menu next to it, and the rest. A
+        // question comes after the reply either way.
         let barTop = growsUp ? rest : 0
-        let restTop = growsUp ? 0 : bar
+        let menuTop = growsUp ? reply + foot : bar
+        let restTop = growsUp ? 0 : bar + choices
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -189,6 +210,11 @@ final class BarView: NSView {
 
         line.frame = NSRect(x: Self.inset, y: growsUp ? rest : bar - 0.5, width: innerWidth, height: 0.5)
         line.alphaValue = min(1, rest / 30)
+        menuLine.frame = NSRect(x: Self.inset, y: growsUp ? menuTop : restTop - 0.5, width: innerWidth, height: 0.5)
+        menuLine.alphaValue = min(1, choices / 30, (reply + foot) / 30)
+        menuSpace.frame = NSRect(x: 0, y: menuTop, width: Self.width, height: choices)
+        commandMenu.frame = NSRect(x: 0, y: 0, width: Self.width, height: menuContent)
+        if choices == 0 { commandMenu.clear() }
         // The visible part never exceeds its final size, so growing uncovers
         // the text instead of re-scrolling it.
         replySpace.frame = NSRect(x: 0, y: restTop, width: Self.width, height: reply)
@@ -213,6 +239,7 @@ final class BarView: NSView {
     private func applyColours() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             line.layer?.backgroundColor = NSColor.separatorColor.cgColor
+            menuLine.layer?.backgroundColor = NSColor.separatorColor.cgColor
             // Enough body to read over any window, still clearly glass. Dark
             // text over a dark window needs the most.
             let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua

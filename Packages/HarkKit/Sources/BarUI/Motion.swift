@@ -5,8 +5,13 @@ import QuartzCore
 enum Motion {
     /// Panel growing and shrinking.
     static let resize = (response: CGFloat(0.36), damping: CGFloat(0.88))
+    /// The menu, which has to keep up with typing.
+    static let menu = (response: CGFloat(0.28), damping: CGFloat(0.92))
     /// Scrolling along with new text.
     static let follow = (response: CGFloat(0.45), damping: CGFloat(1.0))
+
+    /// The menu keeping up with the arrow keys.
+    static let scroll = (response: CGFloat(0.26), damping: CGFloat(1.0))
 
     static let showScale: CGFloat = 0.97
     static let showFade: TimeInterval = 0.14
@@ -37,6 +42,38 @@ enum Motion {
         a.keyPath = keyPath
         a.duration = a.settlingDuration
         return a
+    }
+
+    /// Bring a view to where it's been put from `distance` away, or from where
+    /// it is right now if it's still on its way.
+    static func slide(_ view: NSView, from distance: CGFloat) {
+        guard !reduced, view.window?.isVisible == true, let layer = view.layer else { return }
+        let key = "slide", path = "transform.translation.y"
+        let left = layer.animation(forKey: key) == nil ? 0 : layer.presentation()?.value(forKeyPath: path) as? CGFloat ?? 0
+        guard abs(distance + left) > 0.5 else { return }
+        let a = CASpringAnimation(perceptualDuration: 0.22, bounce: 0.06)
+        a.keyPath = path
+        // From far away it would only streak through the list.
+        a.fromValue = min(max(distance + left, -120), 120)
+        a.toValue = 0
+        a.duration = a.settlingDuration
+        layer.add(a, forKey: key)
+    }
+
+    /// Fade a view in, or out and be done with it.
+    static func fade(_ view: NSView, in entering: Bool, then: (@MainActor () -> Void)? = nil) {
+        guard view.window?.isVisible == true, let layer = view.layer else { then?(); return }
+        let a = CABasicAnimation(keyPath: "opacity")
+        a.fromValue = entering ? 0 : layer.presentation()?.opacity ?? 1
+        a.toValue = entering ? 1 : 0
+        a.duration = entering ? swap : 0.1
+        a.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if let then { CATransaction.setCompletionBlock { MainActor.assumeIsolated { then() } } }
+        if !entering { layer.opacity = 0 }
+        layer.add(a, forKey: "fade")
+        CATransaction.commit()
     }
 
     /// Fade a view's layer in while it rises into place.

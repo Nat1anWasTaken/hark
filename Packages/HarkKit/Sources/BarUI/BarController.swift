@@ -9,6 +9,9 @@ public final class BarController: NSObject, NSWindowDelegate {
     public var onSent: (String) -> Void = { _ in }
     /// Prompts to go back to with ↑, oldest first; asked at every press.
     public var history: () -> [String] = { [] }
+    /// A command is being typed. Answer with `setCommands`, right away or
+    /// whenever there is something newer.
+    public var onWantCommands: () -> Void = {}
     /// Start or stop recording. After stopping, `dictationEnded` must follow
     /// once the last words are in.
     public var onListen: (Bool) -> Void = { _ in }
@@ -36,6 +39,7 @@ public final class BarController: NSObject, NSWindowDelegate {
 
     private let panel: BarPanel
     private let view: BarView
+    private let completion: CommandCompletion
     private var phase = Phase.idle
     private var session: (any RunSession)?
     private var following: Task<Void, Never>?
@@ -65,6 +69,7 @@ public final class BarController: NSObject, NSWindowDelegate {
 
     public override init() {
         view = BarView(frame: .zero)
+        completion = CommandCompletion(view.prompt, view.commandMenu)
         panel = BarPanel(size: NSSize(width: BarView.width + 2 * BarView.margin, height: 600 + 2 * BarView.margin))
         super.init()
         panel.contentView = view
@@ -75,6 +80,12 @@ public final class BarController: NSObject, NSWindowDelegate {
         view.prompt.onEdit = { [weak self] in self?.edited() }
         view.prompt.onOlder = { [weak self] in self?.recall(older: true) ?? false }
         view.prompt.onNewer = { [weak self] in self?.recall(older: false) ?? false }
+        view.prompt.onKey = { [weak self] in self?.completion.handle($0) ?? false }
+        view.prompt.onSelect = { [weak self] in self?.completion.update() }
+        completion.onWant = { [weak self] in self?.onWantCommands() }
+        completion.onSubmit = { [weak self] in self?.submit() }
+        completion.onChange = { [weak self] in self?.view.retarget() }
+        completion.isAllowed = { [weak self] in self.map { $0.phase != .running && $0.dictation == .off } ?? false }
         view.send.onPress = { [weak self] in self?.sendPressed() }
         view.mic.onPress = { [weak self] in
             guard let self else { return }
@@ -98,6 +109,7 @@ public final class BarController: NSObject, NSWindowDelegate {
         unseen = false
         if !isShown {
             isShown = true
+            completion.ask()
             place()
             view.snap()
             if !panel.isVisible { panel.alphaValue = 0 }
@@ -314,6 +326,11 @@ public final class BarController: NSObject, NSWindowDelegate {
         return true
     }
 
+    // MARK: Commands
+
+    /// The commands of whoever gets the prompt.
+    public func setCommands(_ commands: [Command]) { completion.commands = commands }
+
     // MARK: Permission
 
     private func showQuestion() {
@@ -435,6 +452,7 @@ public final class BarController: NSObject, NSWindowDelegate {
         view.mic.isConnecting = dictation == .listening && connecting
         view.mic.isSettling = dictation == .settling
         view.prompt.isEditable = phase != .running
+        completion.update()
     }
 
     // MARK: For the demo build
@@ -443,8 +461,9 @@ public final class BarController: NSObject, NSWindowDelegate {
     public var question: PermissionRequest? { questions.first }
     public func allow() { if let q = questions.first, let o = view.permission.primary { answer(q.id, o.id) } }
     public var contents: String { [view.transcript.plainText, view.footer == .notice ? view.notice.message : ""].joined(separator: "\n") }
+    public func press(_ key: Selector) { view.prompt.press(key) }
     public func type(_ s: String) {
-        view.prompt.string = s
+        view.prompt.type(s)
         refresh()
     }
 }

@@ -11,12 +11,18 @@ final class PromptView: NSView, NSTextViewDelegate {
     /// The text was edited by hand, not by dictation.
     var onEdit: () -> Void = {}
     var onHeightChange: () -> Void = {}
+    /// The caret or the selection moved, by hand or with the text.
+    var onSelect: () -> Void = {}
+    /// Asked before a key does anything here. True if that was all.
+    var onKey: (Selector) -> Bool = { _ in false }
     /// ↑ on the first line or ↓ on the last. False leaves the key to the text.
     var onOlder: () -> Bool = { false }
     var onNewer: () -> Bool = { false }
 
     private let scroll = NSScrollView()
     private let text = PromptTextView(usingTextLayoutManager: false)
+    /// Whether the text was last changed by typing, rather than put here.
+    private(set) var isTyped = false
     /// Where dictated text goes while listening.
     private var dictation: NSRange?
     private var applyingDictation = false
@@ -71,6 +77,8 @@ final class PromptView: NSView, NSTextViewDelegate {
         get { text.string }
         set {
             dictation = nil
+            isTyped = false
+            text.ghost = ""
             text.textStorage?.setAttributedString(NSAttributedString(string: newValue, attributes: Self.attributes(.labelColor)))
             text.setSelectedRange(NSRange(location: (newValue as NSString).length, length: 0))
             text.undoManager?.removeAllActions(withTarget: text)
@@ -89,6 +97,41 @@ final class PromptView: NSView, NSTextViewDelegate {
 
     func focus() { window?.makeFirstResponder(text) }
     func selectAll() { text.selectAll(nil) }
+
+    /// As if `string` had just been typed.
+    func type(_ string: String) {
+        self.string = string
+        isTyped = true
+    }
+
+    func press(_ key: Selector) { text.doCommand(by: key) }
+
+    var selection: NSRange {
+        get { text.selectedRange() }
+        set { text.setSelectedRange(newValue) }
+    }
+
+    var isAtEnd: Bool { selection == NSRange(location: text.string.utf16.count, length: 0) }
+    /// An input method hasn't settled on the text yet.
+    var isComposing: Bool { text.hasMarkedText() }
+
+    /// Shown after the text, but not part of it.
+    var ghost: String {
+        get { text.ghost }
+        set { text.ghost = newValue }
+    }
+
+    /// Change part of the text in a way that can be undone by itself. What's
+    /// already there stays, or undoing would leave all of it selected.
+    func replace(_ range: NSRange, with new: String) {
+        let same = (text.string as NSString).substring(with: range).commonPrefix(with: new, options: .literal)
+        let range = NSRange(location: range.location + same.utf16.count, length: range.length - same.utf16.count)
+        let new = String(new.dropFirst(same.count))
+        text.setSelectedRange(NSRange(location: NSMaxRange(range), length: 0))
+        text.breakUndoCoalescing()
+        text.insertText(new, replacementRange: range)
+        text.breakUndoCoalescing()
+    }
 
     /// Height for the current text, between one and `maxLines` lines.
     func fittingHeight(width: CGFloat) -> CGFloat {
@@ -148,12 +191,16 @@ final class PromptView: NSView, NSTextViewDelegate {
     // MARK: Delegate
 
     func textDidChange(_ notification: Notification) {
+        if !applyingDictation { isTyped = true }
         text.needsDisplay = true
         onHeightChange()
         if !applyingDictation { onEdit() }
     }
 
+    func textViewDidChangeSelection(_ notification: Notification) { onSelect() }
+
     func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        if onKey(selector) { return true }
         // Input methods handle these keys first while composing, so they only
         // get here when they are meant for the bar.
         switch selector {
@@ -241,7 +288,8 @@ final class PromptView: NSView, NSTextViewDelegate {
 }
 
 private final class PromptTextView: NSTextView {
-    var placeholder = ""
+    var placeholder = "" { didSet { if placeholder != oldValue { needsDisplay = true } } }
+    var ghost = "" { didSet { if ghost != oldValue { needsDisplay = true } } }
     /// The key being handled, for commands that more than one key sends.
     private(set) var pressed: NSEvent.SpecialKey?
 
@@ -253,10 +301,27 @@ private final class PromptTextView: NSTextView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
+        drawGhost()
         guard string.isEmpty, !hasMarkedText() else { return }
         (placeholder as NSString).draw(
             in: NSRect(origin: textContainerOrigin, size: bounds.size),
             withAttributes: PromptView.attributes(.placeholderTextColor)
+        )
+    }
+
+    private func drawGhost() {
+        guard !ghost.isEmpty, !hasMarkedText(), let lm = layoutManager, let tc = textContainer, lm.numberOfGlyphs > 0 else { return }
+        let last = lm.numberOfGlyphs - 1
+        let x = lm.boundingRect(forGlyphRange: NSRange(location: last, length: 1), in: tc).maxX
+        let line = lm.lineFragmentRect(forGlyphAt: last, effectiveRange: nil)
+        var attributes = PromptView.attributes(.tertiaryLabelColor)
+        let p = (attributes[.paragraphStyle] as! NSParagraphStyle).mutableCopy() as! NSMutableParagraphStyle
+        p.lineBreakMode = .byTruncatingTail
+        attributes[.paragraphStyle] = p
+        let origin = textContainerOrigin
+        (ghost as NSString).draw(
+            in: NSRect(x: origin.x + x, y: origin.y + line.minY, width: max(0, bounds.width - x), height: line.height),
+            withAttributes: attributes
         )
     }
 

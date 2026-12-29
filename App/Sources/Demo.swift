@@ -22,6 +22,7 @@ final class Demo {
             if prompt.contains("throw") { throw DemoError() }
             return ScriptedSession(Self.script(for: prompt))
         }
+        bar.onWantCommands = { bar.setCommands(Self.commands) }
         bar.onListen = { [weak self] on in if on { self?.dictate() } else { bar.dictationEnded() } }
         bar.onFrame = { [weak self] dt, expected in
             guard let self, dt < 0.5 else { return }
@@ -32,6 +33,7 @@ final class Demo {
         switch ProcessInfo.processInfo.environment["HARK_DEMO"] {
         case "tour": Task { await tour() }
         case "look": Task { await look() }
+        case "commands": Task { await commands() }
         default: break
         }
     }
@@ -139,6 +141,40 @@ final class Demo {
         await pause(1.2); await shot("look-reply")
         bar.type("permission"); bar.submit()
         await pause(1.4); await shot("look-permission")
+        NSApp.terminate(nil)
+    }
+
+    private static let commands: [Command] = [
+        .init(name: "new", description: "開始新對話，後面可以直接接第一句話", origin: "Hark"),
+        .init(name: "clear", description: "開始新對話，後面可以直接接第一句話", origin: "Hark"),
+        .init(name: "compact", description: "Manually compact the session context", hint: "optional custom instructions"),
+        .init(name: "session", description: "Show session stats (messages, tokens, cost, session file)"),
+        .init(name: "review", description: "review changes [commit|branch|pr], defaults to uncommitted", hint: "commit"),
+        .init(name: "export", description: "Export session to an HTML file in the session cwd"),
+        .init(name: "skill:disk-cleanup", description: "Find and reclaim disk space on this Mac — fan out read-only investigation agents, merge their findings", hint: "optional arguments"),
+        .init(name: "skill:murmur", description: "Read and answer questions about the live transcript in murmur, a terminal app that transcribes", hint: "optional arguments"),
+        .init(name: "skill:reply-as-nathan", description: "依實際互動模式代擬或改寫訊息，包含工作長訊息、即時協作短訊息、朋友閒聊、技術討論", hint: "optional arguments"),
+        .init(name: "skill:tmux", description: "Remote control tmux sessions for interactive CLIs", hint: "optional arguments"),
+    ]
+
+    /// The menu of commands, on its own and with a reply.
+    private func commands() async {
+        await pause(0.4); bar.show(); await pause(0.4); report("shown")
+        bar.type("/"); await pause(0.09); await shot("c0-opening")
+        await pause(0.5); await shot("c1-all")
+        for _ in 0..<7 { bar.press(#selector(NSResponder.moveDown(_:))); await pause(0.12) }
+        await pause(0.4); await shot("c2-scrolled")
+        for s in ["/s", "/se", "/s", "/sk", "/skm"] { bar.type(s); await pause(0.12) }
+        await pause(0.3); await shot("c3-fuzzy")
+        bar.type("/re"); await pause(0.4); await shot("c4-ghost")
+        bar.press(#selector(NSResponder.insertTab(_:))); await pause(0.4); await shot("c5-hint")
+        bar.type("fast"); bar.submit(); await pause(1); report("reply")
+        bar.type("/"); await pause(0.6); await shot("c6-reply")
+        bar.press(#selector(NSResponder.cancelOperation(_:))); await pause(0.6); await shot("c7-closed")
+        let before = frames.count
+        await pause(2)
+        print("frames while idle: \(frames.count - before)")
+        fflush(stdout)
         NSApp.terminate(nil)
     }
 
