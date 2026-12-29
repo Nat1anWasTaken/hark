@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.1.1](https://github.com/Nat1anWasTaken/hark/compare/v0.1.0...v0.1.1) (2026-12-29)
+
+
+### Features
+
+* **app:** keep a second copy from running ([dde0aff](https://github.com/Nat1anWasTaken/hark/commit/dde0aff4cce3876e43426d899c0694f236a0f713))
+* **bar:** choose where the bar opens and how tall it gets ([3f7ab09](https://github.com/Nat1anWasTaken/hark/commit/3f7ab09ca0e2fad025a6db274a04a5762538c3d9))
+* **bar:** show when dictation is still connecting ([ab0e265](https://github.com/Nat1anWasTaken/hark/commit/ab0e265b0afd2d213c12c08e14c013db42bdee83))
+* **dictation:** tell the bar when the service is being reached ([8a8b3d5](https://github.com/Nat1anWasTaken/hark/commit/8a8b3d5cb9b858c4ebbfba1dba9940fe0595ce20))
+* **settings:** be a regular app while the settings are open ([99ed389](https://github.com/Nat1anWasTaken/hark/commit/99ed389bf3eee520a0a4547397f067a0b89b09ca))
+
+
+### Performance Improvements
+
+* **bar:** redraw the voice bars less ([c171c97](https://github.com/Nat1anWasTaken/hark/commit/c171c97829060a4773cee8c98a0c6689bd10399d))
+
 ## 0.1.0 (2026-12-29)
 
 
