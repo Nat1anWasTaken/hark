@@ -1,0 +1,158 @@
+import AppKit
+import BarUI
+import HarkConfig
+import Hotkeys
+import Launch
+import RunACP
+import RunCore
+import RunStdout
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let bar = BarController()
+    private let model = SettingsModel()
+    private lazy var settingsWindow = SettingsWindow(model)
+    private lazy var dictation = Dictation(bar) { [model] in model.settings }
+    private lazy var notifier = Notifier { [bar] in bar.show() }
+    private var statusItem: NSStatusItem?
+    /// The run whose processes are ours to stop when Hark quits.
+    private var running: (session: any RunSession, abandon: () -> Void)?
+    /// From the shortcut that opened the bar; nil is the default.
+    private var profile: String?
+    /// A press that may yet turn into a hold.
+    private var closing: DispatchWorkItem?
+    #if DEMO
+    private var demo: Demo?
+    #endif
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        makeStatusItem()
+        #if DEMO
+        if ProcessInfo.processInfo.environment["HARK_DEMO"] == "settings" {
+            try? model.profiles.installTemplates()
+            Task {
+                await settingsWindow.pictures(ProcessInfo.processInfo.environment["HARK_SHOTS"]!)
+                NSApp.terminate(nil)
+            }
+            return
+        }
+        if ProcessInfo.processInfo.environment["HARK_DEMO"] == "memory" {
+            demo = Demo(bar)
+            Task { await demo?.memory(settingsWindow) }
+            return
+        }
+        if let mode = ProcessInfo.processInfo.environment["HARK_DEMO"], mode != "real" {
+            demo = Demo(bar)
+            return
+        }
+        #endif
+        bar.onSubmit = { [weak self] in
+            guard let self else { throw CancellationError() }
+            return self.start(try self.model.profiles.load(self.profile ?? self.model.settings.defaultProfile), $0)
+        }
+        bar.onListen = { [weak self] in self?.dictation.set($0) }
+        bar.onHiddenEvent = { [weak self] in self?.notifier.post($0) }
+        model.tryOut = { [weak self] in self?.tryOut($0) }
+        #if DEMO
+        if ProcessInfo.processInfo.environment["HARK_DEMO"] == "real" {
+            demo = Demo(real: bar)
+            return
+        }
+        #endif
+        model.shortcutCenter.onTrigger = { [weak self] in self?.use($0, $1) }
+        model.applyShortcuts()
+        // Nothing below is needed for the first showing.
+        Task(priority: .utility) { [model] in
+            _ = await LoginEnvironment.shared.values()
+            try? model.profiles.installTemplates()
+            LaunchScript.sweep()
+        }
+    }
+
+    /// An agent may have work going on outside its own processes, so it's
+    /// told to stop before they are.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let running else { return .terminateNow }
+        // Even when it's over: something may still have a moment left to stop.
+        guard bar.isRunning else { running.abandon(); return .terminateNow }
+        Task {
+            await running.session.cancel()
+            try? await Task.sleep(for: .milliseconds(400))
+            running.abandon()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
+    private func start(_ profile: Profile, _ prompt: String) -> any RunSession {
+        LaunchScript.sweep()
+        if profile.opensElsewhere {
+            running = nil
+            return OpenSession(profile, prompt: prompt) { [bar] message in
+                Task { @MainActor in bar.giveBack(prompt, because: message) }
+            }
+        }
+        if profile.protocol == .acp {
+            let session = ACPSession(profile, prompt: prompt, clientVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0")
+            running = (session, session.abandon)
+            return session
+        }
+        let session = StdoutSession(profile, prompt: prompt)
+        running = (session, session.abandon)
+        return session
+    }
+
+    private func use(_ shortcut: Shortcut, _ phase: ShortcutCenter.Phase) {
+        switch (shortcut.action, phase) {
+        case (.open, .pressed) where bar.isShown:
+            // Holding the same keys to talk starts with a press too. Give it
+            // the chance before closing the bar.
+            let mayBeHeld = model.settings.shortcuts.contains { $0.keys == shortcut.keys && $0.hold == true }
+            let close = DispatchWorkItem { [bar] in bar.hide() }
+            closing = close
+            DispatchQueue.main.asyncAfter(deadline: .now() + (mayBeHeld ? model.shortcutCenter.holdDelay + 0.03 : 0), execute: close)
+        case (.open, .pressed), (.open, .holdBegan):
+            profile = shortcut.profile
+            bar.show()
+        case (.talk, .pressed):
+            if bar.isListening { return bar.setListening(false) }
+            fallthrough
+        case (.talk, .holdBegan):
+            closing?.cancel()
+            // Talking into an open bar goes on with what it's there for.
+            if !bar.isShown { profile = shortcut.profile }
+            bar.show()
+            bar.setListening(true)
+        case (.talk, .holdEnded):
+            bar.setListening(false)
+        case (.open, .holdEnded):
+            break
+        }
+    }
+
+    private func tryOut(_ profile: Profile) {
+        bar.show()
+        bar.run("用一句話介紹你自己。") { [weak self] in
+            guard let self else { throw CancellationError() }
+            return self.start(profile, $0)
+        }
+    }
+
+    private func makeStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.button?.image = NSImage(systemSymbolName: "ear", accessibilityDescription: "Hark")
+        let menu = NSMenu()
+        menu.addItem(withTitle: "打開 Hark", action: #selector(openBar), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "設定…", action: #selector(openSettings), keyEquivalent: ",").target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "結束 Hark", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        item.menu = menu
+        statusItem = item
+    }
+
+    @objc private func openBar() {
+        profile = nil
+        bar.show()
+    }
+
+    @objc private func openSettings() { settingsWindow.show() }
+}

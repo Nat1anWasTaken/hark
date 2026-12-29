@@ -1,0 +1,56 @@
+name: Hark
+options:
+  bundleIdPrefix: tw.nath
+  deploymentTarget:
+    macOS: "26.0"
+  createIntermediateGroups: true
+configs:
+  Debug: debug
+  Release: release
+  # Release code plus a scripted tour of the bar, for looking at it and
+  # measuring frames.
+  Demo: release
+packages:
+  HarkKit:
+    path: Packages/HarkKit
+targets:
+  Hark:
+    type: application
+    platform: macOS
+    sources: [App/Sources, App/Resources]
+    dependencies:
+      - package: HarkKit
+    info:
+      path: App/Info.plist
+      properties:
+        LSUIElement: true
+        CFBundleDisplayName: Hark
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleDevelopmentRegion: zh-Hant
+        NSMicrophoneUsageDescription: 把你說的話轉成文字，填進輸入框。
+        # Only matters for the address of your own speech server; every other
+        # service is reached over TLS.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSAppleEventsUsageDescription: 在終端機開新視窗，執行你送出的工作。
+        NSSpeechRecognitionUsageDescription: 在這台 Mac 上把你說的話轉成文字。
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: tw.nath.hark
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: 1
+        SWIFT_VERSION: 6.0
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        DEVELOPMENT_TEAM: 9TMTBA5KYH
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: Apple Development
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_ENTITLEMENTS: App/Hark.entitlements
+        DEAD_CODE_STRIPPING: YES
+        GENERATE_INFOPLIST_FILE: NO
+      configs:
+        Demo:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEMO
+          PRODUCT_BUNDLE_IDENTIFIER: tw.nath.hark.demo

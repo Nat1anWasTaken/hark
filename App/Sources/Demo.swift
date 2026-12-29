@@ -1,0 +1,244 @@
+#if DEMO
+import AppKit
+import BarUI
+import RunCore
+
+/// Walks the bar through every state and reports on its frames.
+/// `HARK_DEMO=tour` runs once and quits; without it the demo waits for you.
+/// `HARK_SHOTS=<dir>` saves a picture at each stop.
+final class Demo {
+    private let bar: BarController
+    private var frames: [Double] = []
+    private var late = 0
+    private var longest = 0.0
+
+    init(_ bar: BarController) {
+        self.bar = bar
+        bar.takesFocus = ProcessInfo.processInfo.environment["HARK_DEMO"] == nil
+        if ProcessInfo.processInfo.environment["HARK_LIGHT"] != nil { NSApp.appearance = NSAppearance(named: .aqua) }
+        bar.onSubmit = { prompt in
+            if prompt.contains("throw") { throw DemoError() }
+            return ScriptedSession(Self.script(for: prompt))
+        }
+        bar.onListen = { [weak self] on in if on { self?.dictate() } else { bar.dictationEnded() } }
+        bar.onFrame = { [weak self] dt, expected in
+            guard let self, dt < 0.5 else { return }
+            self.frames.append(dt)
+            if dt > expected * 1.5 { self.late += 1 }
+            self.longest = max(self.longest, dt)
+        }
+        switch ProcessInfo.processInfo.environment["HARK_DEMO"] {
+        case "tour": Task { await tour() }
+        case "look": Task { await look() }
+        default: break
+        }
+    }
+
+    /// `HARK_DEMO=real`: send `HARK_PROMPT` to the default profile for real,
+    /// answer permission with `HARK_ANSWER` seconds' delay, and report.
+    init(real bar: BarController) {
+        self.bar = bar
+        bar.takesFocus = false
+        let env = ProcessInfo.processInfo.environment
+        bar.onHiddenEvent = { print("hidden:", $0) }
+        Task {
+            await pause(0.3)
+            bar.show()
+            bar.type(env["HARK_PROMPT"] ?? "hi")
+            let began = Date.now
+            bar.submit()
+            var asked = false
+            while bar.isRunning, Date.now.timeIntervalSince(began) < 50 {
+                await pause(0.1)
+                if let q = bar.question, !asked {
+                    asked = true
+                    print("asked: \(q.title) | \(q.detail ?? "-") | \(q.options.map(\.label))")
+                    await pause(0.6)
+                    await shot((env["HARK_NAME"] ?? "real") + "-asked")
+                    bar.allow()
+                }
+            }
+            print(String(format: "ended after %.1f s, shown: %@", Date.now.timeIntervalSince(began), bar.isShown ? "yes" : "no"))
+            print(bar.contents)
+            await pause(0.6)
+            await shot(env["HARK_NAME"] ?? "real")
+            NSApp.terminate(nil)
+        }
+    }
+
+    struct DemoError: LocalizedError {
+        var errorDescription: String? { "找不到指令「claude」。請在設定裡檢查 profile 的指令。" }
+    }
+
+    private func report(_ name: String) {
+        let ms = frames.map { $0 * 1000 }.sorted()
+        if !ms.isEmpty {
+            print(String(format: "%@  frames %d  median %.2f ms  p95 %.2f ms  longest %.1f ms  late %d",
+                         name.padding(toLength: 12, withPad: " ", startingAt: 0), ms.count, ms[ms.count / 2], ms[Int(Double(ms.count) * 0.95)], longest * 1000, late))
+        }
+        frames = []; late = 0; longest = 0
+        fflush(stdout)
+    }
+
+    private func shot(_ name: String) async {
+        report(name)
+        guard let dir = ProcessInfo.processInfo.environment["HARK_SHOTS"] else { return }
+        let p = Process()
+        p.executableURL = URL(filePath: "/usr/sbin/screencapture")
+        let r = NSScreen.main!.frame
+        p.arguments = ["-x", "-R", "\(Int(r.midX - 380)),\(Int(r.height * 0.18)),760,640", "\(dir)/\(name).png"]
+        try? p.run()
+        while p.isRunning { try? await Task.sleep(for: .milliseconds(20)) }
+        frames = []; late = 0; longest = 0
+    }
+
+    private func pause(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
+
+    private static var footprint: Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        _ = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+        }
+        return Double(info.phys_footprint) / 1_048_576
+    }
+
+    /// `HARK_DEMO=memory`: what's left behind after each thing is used.
+    func memory(_ settings: SettingsWindow) async {
+        func note(_ what: String) { print(String(format: "%6.1f MB  %@", Self.footprint, what)); fflush(stdout) }
+        await pause(1.5); note("idle")
+        for i in 1...5 {
+            let t = CACurrentMediaTime()
+            bar.show(); CATransaction.flush()
+            print(String(format: "  show %d: %.1f ms", i, (CACurrentMediaTime() - t) * 1000))
+            await pause(0.35); if i == 1 { note("bar open") }
+            bar.hide(); await pause(0.3)
+        }
+        await pause(0.5); note("bar shown five times, closed")
+        bar.show(); bar.type("fast"); bar.submit(); await pause(1); note("with a reply")
+        bar.hide(); await pause(0.4); bar.show(); bar.hide(); await pause(0.6); note("reply dismissed")
+        for _ in 0..<4 { await pause(2); note("  two seconds later") }
+        bar.show(); bar.type("這個 repo 的測試怎麼跑？"); bar.submit()
+        for _ in 0..<5 { await pause(1); note("  streaming") }
+        await pause(4); bar.hide(); await pause(0.4); bar.show(); bar.hide(); await pause(6); note("streamed reply dismissed, settled")
+        settings.show(activating: false); await pause(1); note("settings open")
+        settings.close(); await pause(2); note("settings closed")
+        NSApp.terminate(nil)
+    }
+
+    /// Just enough to judge colours and spacing, in a few seconds.
+    private func look() async {
+        await pause(0.3)
+        bar.type("這個 repo 的測試怎麼跑？")
+        bar.show()
+        await pause(0.4); await shot("look-prompt")
+        bar.type("fast"); bar.submit()
+        await pause(1.2); await shot("look-reply")
+        bar.type("permission"); bar.submit()
+        await pause(1.4); await shot("look-permission")
+        NSApp.terminate(nil)
+    }
+
+    private func tour() async {
+        await pause(0.8)
+        let t0 = CACurrentMediaTime()
+        bar.show()
+        CATransaction.flush()
+        print(String(format: "show() took %.1f ms", (CACurrentMediaTime() - t0) * 1000))
+        await pause(0.6); await shot("1-empty")
+        bar.setListening(true)
+        await pause(1.4); await shot("2-listening")
+        await pause(2.2); bar.setListening(false)
+        await pause(0.4); await shot("3-dictated")
+        bar.type("這個專案的測試怎麼跑？\n順便看一下 CI 的設定，\n然後把結果整理成表格"); await pause(0.5); await shot("4-multiline")
+        bar.type("這個 repo 的測試怎麼跑？")
+        bar.submit()
+        await pause(0.25); await shot("5-running")
+        await pause(1.6); await shot("6-streaming")
+        await pause(6.5); await shot("7-reply")
+        bar.type("permission"); bar.submit()
+        await pause(1.6); await shot("8-permission")
+        bar.stop(); await pause(0.6); await shot("9-stopped")
+        bar.type("throw 修好登入頁"); bar.submit()
+        await pause(0.7); await shot("10-error")
+        bar.hide(); await pause(0.4)
+        for _ in 0..<6 { bar.toggle(); await pause(0.07) }
+        await pause(0.4); report("interrupted")
+        bar.hide(); await pause(0.4)
+        NSApp.terminate(nil)
+    }
+
+    private func dictate() {
+        let words = ["幫我", "看一下", "這個 PR", "為什麼", " CI 會", "失敗"]
+        Task {
+            var said = ""
+            for (i, w) in words.enumerated() where bar.isListening {
+                for step in 0..<9 {
+                    guard bar.isListening else { return }
+                    bar.setLevel(Float(abs(sin(Double(i * 9 + step) * 0.7))) * 0.9)
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+                bar.setDictation(finalized: said, volatile: w)
+                try? await Task.sleep(for: .milliseconds(60))
+                said += w
+                bar.setDictation(finalized: said, volatile: i + 1 < words.count ? words[i + 1] : "")
+            }
+        }
+    }
+
+    private static func script(for prompt: String) -> [ScriptedSession.Step] {
+        if prompt.contains("permission") {
+            return [
+                .wait(.milliseconds(300)),
+                .emit(.activity(.init(id: "1", title: "讀取 login.test.ts", state: .running))),
+                .wait(.milliseconds(400)),
+                .emit(.activity(.init(id: "1", title: "讀取 login.test.ts", state: .done))),
+                .ask(.init(id: "p", title: "bash", detail: "cd ~/Developments/web && npm test -- --filter login\n~/Developments/web/login.test.ts", options: [
+                    .init(id: "a", label: "允許一次", kind: .allowOnce),
+                    .init(id: "b", label: "一律允許", kind: .allowAlways),
+                    .init(id: "c", label: "拒絕", kind: .rejectOnce),
+                ])),
+                .emit(.text("測試都通過了。")),
+                .emit(.finished),
+            ]
+        }
+        let reply = """
+        在根目錄執行 `make test` 就會跑完**所有**測試。
+
+        ## 只跑其中一部分
+
+        - `swift test --filter BarUITests` 只跑介面
+        - `swift test --filter RunCore` 只跑核心，速度快很多
+        - 加上 `--parallel` 可以平行執行
+
+        ```sh
+        cd Packages/HarkKit
+        swift test --filter RunCore --parallel
+        ```
+
+        CI 用的是同一組指令，設定在 [ci.yml](https://example.com)。如果本機會過、CI 不會過，通常是 Xcode 版本不同，可以先比對 `xcodebuild -version` 的輸出。
+
+        1. 確認版本一致
+        2. 清掉 `.build` 再試一次
+        3. 還是不行就看 CI 的完整紀錄
+
+        > 第一次執行會比較久，因為要先編譯所有相依的模組。
+
+        需要的話，我可以直接幫你把失敗的測試修好。
+        """
+        if prompt.contains("fast") { return [.emit(.text(reply)), .emit(.finished)] }
+        var steps: [ScriptedSession.Step] = [.wait(.milliseconds(500))]
+        for t in ["讀取 Makefile", "搜尋 swift test"] {
+            steps += [.emit(.activity(.init(id: t, title: t, state: .running))), .wait(.milliseconds(350)),
+                      .emit(.activity(.init(id: t, title: t, state: .done)))]
+        }
+        var rest = Substring(reply)
+        while !rest.isEmpty {
+            let n = Int.random(in: 1...7)
+            steps += [.emit(.text(String(rest.prefix(n)))), .wait(.milliseconds(22))]
+            rest = rest.dropFirst(n)
+        }
+        return steps + [.emit(.finished)]
+    }
+}
+#endif
