@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.4](https://github.com/Nat1anWasTaken/hark/compare/v0.1.3...v0.1.4) (2026-12-29)
+
+
+### Features
+
+* **bar:** keep the last reply while its conversation goes on ([7e161fb](https://github.com/Nat1anWasTaken/hark/commit/7e161fb5e359b690549972b344b7ffff9efd378b))
+* **bar:** shrink into a ball while an agent works ([09df456](https://github.com/Nat1anWasTaken/hark/commit/09df4563f67d6a00666de46b42e3137148c49490))
+* **profiles:** resume conversations for an hour in new ACP profiles ([cc6b1e9](https://github.com/Nat1anWasTaken/hark/commit/cc6b1e9be27494886cdb30624353a13aa49cd22b))
+
 ## [0.1.3](https://github.com/Nat1anWasTaken/hark/compare/v0.1.2...v0.1.3) (2026-12-29)
 
 
