@@ -38,7 +38,7 @@ struct SpeechPane: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 560, height: 560)
+        .frame(width: SettingsWindow.paneWidth, height: 560)
     }
 }
 
