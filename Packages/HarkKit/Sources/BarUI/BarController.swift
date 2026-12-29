@@ -12,6 +12,8 @@ public final class BarController: NSObject, NSWindowDelegate {
     /// A command is being typed. Answer with `setCommands`, right away or
     /// whenever there is something newer.
     public var onWantCommands: () -> Void = {}
+    /// What an empty prompt says; asked at every showing and after every run.
+    public var placeholder: () -> String = { "想做什麼？" }
     /// Start or stop recording. After stopping, `dictationEnded` must follow
     /// once the last words are in.
     public var onListen: (Bool) -> Void = { _ in }
@@ -107,6 +109,7 @@ public final class BarController: NSObject, NSWindowDelegate {
     public func show() {
         if phase == .done, !unseen { clearRun() }
         unseen = false
+        view.prompt.placeholder = placeholder()
         if !isShown {
             isShown = true
             completion.ask()
@@ -279,6 +282,7 @@ public final class BarController: NSObject, NSWindowDelegate {
         questions = []
         view.transcript.settle()
         view.showFooter(nil)
+        view.prompt.placeholder = placeholder()
         refresh()
     }
 

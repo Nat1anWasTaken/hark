@@ -87,6 +87,12 @@ final class PromptView: NSView, NSTextViewDelegate {
         }
     }
 
+    /// Shown while there's no text.
+    var placeholder: String {
+        get { text.placeholder }
+        set { text.placeholder = newValue; text.setAccessibilityLabel(newValue) }
+    }
+
     var isEditable: Bool {
         get { text.isEditable }
         set {

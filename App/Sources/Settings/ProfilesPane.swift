@@ -127,6 +127,16 @@ private struct ProfileEditor: View {
                     Divider()
                     Text("自訂…").tag(Place.custom)
                 }
+                if place == .acp {
+                    Picker(selection: Binding { draft.sessionTimeout ?? 0 } set: { draft.sessionTimeout = $0 == 0 ? nil : $0 }) {
+                        Text("每次都是新對話").tag(0)
+                        Divider()
+                        ForEach(timeouts, id: \.self) { Text(Self.duration($0)).tag($0) }
+                    } label: {
+                        Text("沿用對話")
+                        Text("從最後一則訊息算起，超過時間就開新對話。")
+                    }
+                }
                 if place == .custom {
                     TextField("開啟指令", text: Binding { draft.openWith ?? "" } set: { draft.openWith = $0 })
                         .font(.body.monospaced())
@@ -163,6 +173,7 @@ private struct ProfileEditor: View {
         }
         .onChange(of: place) { _, new in
             draft.protocol = new == .acp ? .acp : nil
+            if new != .acp { draft.sessionTimeout = nil }
             switch new {
             case .bar, .acp: draft.openWith = nil
             case .opener(let command): draft.openWith = command
@@ -179,6 +190,15 @@ private struct ProfileEditor: View {
             Button("儲存") { save() }
             Button("改用編輯器") { NSWorkspace.shared.open(model.profiles.url(id)) }
         }
+    }
+
+    /// With whatever the file says, if that's something else.
+    private var timeouts: [Int] {
+        Set([5, 10, 30, 60, 180, 720, 1440] + [draft.sessionTimeout ?? 0]).filter { $0 > 0 }.sorted()
+    }
+
+    private static func duration(_ minutes: Int) -> String {
+        minutes % 60 == 0 ? "\(minutes / 60) 小時" : "\(minutes) 分鐘"
     }
 
     private func check(_ then: (Profile) -> Void) {

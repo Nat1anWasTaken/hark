@@ -3,7 +3,6 @@ import BarUI
 import HarkConfig
 import Hotkeys
 import Launch
-import RunACP
 import RunCore
 import RunStdout
 
@@ -13,11 +12,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var settingsWindow = SettingsWindow(model)
     private lazy var dictation = Dictation(bar) { [model] in model.settings }
     private lazy var notifier = Notifier { [bar] in bar.show() }
+    private let agents = Agents()
     private var statusItem: NSStatusItem?
     /// The run whose processes are ours to stop when Hark quits.
     private var running: (session: any RunSession, abandon: () -> Void)?
     /// From the shortcut that opened the bar; nil is the default.
     private var profile: String?
+    private var profileID: String { profile ?? model.settings.defaultProfile }
     /// A press that may yet turn into a hold.
     private var closing: DispatchWorkItem?
     #if DEMO
@@ -49,7 +50,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
         bar.onSubmit = { [weak self] in
             guard let self else { throw CancellationError() }
-            return self.start(try self.model.profiles.load(self.profile ?? self.model.settings.defaultProfile), $0)
+            let id = self.profileID
+            return self.start(try self.model.profiles.load(id), id, $0)
+        }
+        bar.onWantCommands = { [weak self] in
+            guard let self else { return }
+            let id = self.profileID
+            guard let profile = try? self.model.profiles.load(id) else { return self.bar.setCommands([]) }
+            self.agents.offer(id, profile, to: self.bar) { [weak self] in self?.profileID == id }
+        }
+        bar.placeholder = { [weak self] in
+            guard let self, let profile = try? self.model.profiles.load(self.profileID), self.agents.goesOn(self.profileID, profile) else { return "想做什麼？" }
+            return "繼續對話…"
         }
         bar.onSent = { [model] in model.history.add($0) }
         bar.history = { [model] in model.history.prompts }
@@ -83,6 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// An agent may have work going on outside its own processes, so it's
     /// told to stop before they are.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        agents.abandon()
         guard let running else { return .terminateNow }
         // Even when it's over: something may still have a moment left to stop.
         guard bar.isRunning else { running.abandon(); return .terminateNow }
@@ -95,7 +108,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .terminateLater
     }
 
-    private func start(_ profile: Profile, _ prompt: String) -> any RunSession {
+    /// - Parameter id: nil for a profile that's only being tried out.
+    private func start(_ profile: Profile, _ id: String?, _ prompt: String) -> any RunSession {
         LaunchScript.sweep()
         if profile.opensElsewhere {
             running = nil
@@ -104,9 +118,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         if profile.protocol == .acp {
-            let session = ACPSession(profile, prompt: prompt, clientVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0")
-            running = (session, session.abandon)
-            return session
+            let run = agents.run(profile, id, prompt)
+            running = run
+            return run.session
         }
         let session = StdoutSession(profile, prompt: prompt)
         running = (session, session.abandon)
@@ -145,7 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         bar.show()
         bar.run("用一句話介紹你自己。") { [weak self] in
             guard let self else { throw CancellationError() }
-            return self.start(profile, $0)
+            return self.start(profile, nil, $0)
         }
     }
 
