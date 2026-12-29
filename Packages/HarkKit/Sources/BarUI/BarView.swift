@@ -2,7 +2,8 @@ import AppKit
 import RunCore
 
 /// The glass surface and everything on it. One surface that changes height;
-/// sections below the prompt are uncovered as it grows.
+/// sections below the prompt, or above it at the bottom of the screen, are
+/// uncovered as it grows.
 final class BarView: NSView {
     static let width: CGFloat = 640
     /// Room around the surface for its shadow and overshoot.
@@ -28,6 +29,10 @@ final class BarView: NSView {
     private let glass = NSGlassEffectView()
     private let content = FlippedView()
     private let line = NSView()
+    /// The space the reply and the footer have right now. They cut off what
+    /// doesn't fit yet, so it never covers the prompt or each other.
+    private let replySpace = FlippedView()
+    private let footerSpace = FlippedView()
 
     private var promptHeight = Spring(PromptView.lineHeight, Motion.resize)
     private var replyHeight = Spring(0, Motion.resize)
@@ -36,6 +41,8 @@ final class BarView: NSView {
     private(set) lazy var loop = FrameLoop(view: self) { [weak self] in self?.tick($0) ?? false }
     /// The tallest the whole surface may get.
     var maxHeight: CGFloat = 560 { didSet { if maxHeight != oldValue { retarget() } } }
+    /// The prompt keeps its place at the bottom, with everything else above.
+    var growsUp = false { didSet { if growsUp != oldValue { place() } } }
 
     override var isFlipped: Bool { true }
 
@@ -56,7 +63,12 @@ final class BarView: NSView {
 
         line.wantsLayer = true
         line.alphaValue = 0
-        for v in [prompt, mic, send, line, transcript, permission, notice, copyButton] { content.addSubview(v) }
+        for v in [replySpace, footerSpace, prompt, mic, send, line, copyButton] { content.addSubview(v) }
+        replySpace.clipsToBounds = true
+        footerSpace.clipsToBounds = true
+        replySpace.addSubview(transcript)
+        footerSpace.addSubview(permission)
+        footerSpace.addSubview(notice)
         permission.isHidden = true
         notice.isHidden = true
         copyButton.alphaValue = 0
@@ -98,7 +110,7 @@ final class BarView: NSView {
         ghost.imageScaling = .scaleNone
         ghost.image = image
         ghost.setAccessibilityElement(false)
-        content.addSubview(ghost, positioned: .below, relativeTo: copyButton)
+        view.superview?.addSubview(ghost)
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = Motion.swap
             ghost.animator().alphaValue = 0
@@ -159,28 +171,34 @@ final class BarView: NSView {
         let bar = ph + 2 * Self.promptPadding
         let reply = max(0, replyHeight.value)
         let foot = max(0, footerHeight.value)
-        let total = bar + reply + foot
+        let rest = reply + foot
+        let total = bar + rest
+        // Tops of the prompt's part and of the rest. The order within the
+        // rest is the same either way: a question comes after the reply.
+        let barTop = growsUp ? rest : 0
+        let restTop = growsUp ? 0 : bar
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        glass.frame = NSRect(x: Self.margin, y: Self.margin, width: Self.width, height: total)
+        glass.frame = NSRect(x: Self.margin, y: growsUp ? bounds.height - Self.margin - total : Self.margin, width: Self.width, height: total)
         content.frame = glass.bounds
-        prompt.frame = NSRect(x: Self.inset, y: Self.promptPadding, width: promptWidth, height: ph)
-        let by = bar - 30 - RoundButton.size / 2
+        prompt.frame = NSRect(x: Self.inset, y: barTop + Self.promptPadding, width: promptWidth, height: ph)
+        let by = barTop + bar - 30 - RoundButton.size / 2
         send.setFrameOrigin(NSPoint(x: Self.width - 14 - RoundButton.size, y: by))
         mic.setFrameOrigin(NSPoint(x: Self.width - 14 - 2 * RoundButton.size - 6, y: by))
 
-        let below = reply + foot
-        line.frame = NSRect(x: Self.inset, y: bar - 0.5, width: innerWidth, height: 0.5)
-        line.alphaValue = min(1, below / 30)
+        line.frame = NSRect(x: Self.inset, y: growsUp ? rest : bar - 0.5, width: innerWidth, height: 0.5)
+        line.alphaValue = min(1, rest / 30)
         // The visible part never exceeds its final size, so growing uncovers
         // the text instead of re-scrolling it.
-        transcript.frame = NSRect(x: Self.inset, y: bar + 14, width: innerWidth, height: max(0, min(transcript.targetHeight, reply - 14)))
-        let fy = bar + reply + (reply > 0 ? 0 : 14)
+        replySpace.frame = NSRect(x: 0, y: restTop, width: Self.width, height: reply)
+        transcript.frame = NSRect(x: Self.inset, y: 14, width: innerWidth, height: max(0, min(transcript.targetHeight, reply - 14)))
+        footerSpace.frame = NSRect(x: 0, y: restTop + reply, width: Self.width, height: foot)
+        let fy: CGFloat = reply > 0 ? 0 : 14
         let footSize = NSSize(width: innerWidth, height: footerContent)
         permission.frame = NSRect(origin: NSPoint(x: Self.inset, y: fy), size: footSize)
         notice.frame = permission.frame
-        copyButton.setFrameOrigin(NSPoint(x: Self.width - 14 - RoundButton.size, y: bar + 8))
+        copyButton.setFrameOrigin(NSPoint(x: Self.width - 14 - RoundButton.size, y: restTop + 8))
         CATransaction.commit()
     }
 
@@ -222,7 +240,7 @@ final class BarView: NSView {
 
     /// Scaled about the middle of the prompt, where the eye is.
     private func scaled(_ s: CGFloat) -> CATransform3D {
-        let c = CGPoint(x: bounds.midX, y: Self.margin + 30)
+        let c = CGPoint(x: bounds.midX, y: growsUp ? bounds.height - Self.margin - 30 : Self.margin + 30)
         let a = CATransform3DConcat(CATransform3DMakeTranslation(-c.x, -c.y, 0), CATransform3DMakeScale(s, s, 1))
         return CATransform3DConcat(a, CATransform3DMakeTranslation(c.x, c.y, 0))
     }
@@ -240,7 +258,7 @@ final class BarView: NSView {
 
     private func pointer(at p: NSPoint?) {
         let over = p.map { content.convert($0, from: self) }.map {
-            transcript.frame.insetBy(dx: -Self.inset, dy: -14).contains($0)
+            replySpace.frame.contains($0)
         } ?? false
         let alpha: CGFloat = over && !transcript.plainText.isEmpty ? 1 : 0
         guard copyButton.alphaValue != alpha else { return }

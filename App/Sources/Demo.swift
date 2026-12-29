@@ -6,6 +6,7 @@ import RunCore
 /// Walks the bar through every state and reports on its frames.
 /// `HARK_DEMO=tour` runs once and quits; without it the demo waits for you.
 /// `HARK_SHOTS=<dir>` saves a picture at each stop.
+/// `HARK_POSITION=bottom` opens the bar there, or at any other `BarPosition`.
 final class Demo {
     private let bar: BarController
     private var frames: [Double] = []
@@ -15,6 +16,7 @@ final class Demo {
     init(_ bar: BarController) {
         self.bar = bar
         bar.takesFocus = ProcessInfo.processInfo.environment["HARK_DEMO"] == nil
+        if let p = ProcessInfo.processInfo.environment["HARK_POSITION"].flatMap(BarPosition.init) { bar.position = { p } }
         if ProcessInfo.processInfo.environment["HARK_LIGHT"] != nil { NSApp.appearance = NSAppearance(named: .aqua) }
         bar.onSubmit = { prompt in
             if prompt.contains("throw") { throw DemoError() }
@@ -85,8 +87,9 @@ final class Demo {
         guard let dir = ProcessInfo.processInfo.environment["HARK_SHOTS"] else { return }
         let p = Process()
         p.executableURL = URL(filePath: "/usr/sbin/screencapture")
-        let r = NSScreen.main!.frame
-        p.arguments = ["-x", "-R", "\(Int(r.midX - 380)),\(Int(r.height * 0.18)),760,640", "\(dir)/\(name).png"]
+        // screencapture counts from the top of the first screen.
+        let r = bar.frame, top = NSScreen.screens[0].frame.maxY - r.maxY
+        p.arguments = ["-x", "-R", "\(Int(r.minX)),\(Int(top)),\(Int(r.width)),\(Int(r.height))", "\(dir)/\(name).png"]
         try? p.run()
         while p.isRunning { try? await Task.sleep(for: .milliseconds(20)) }
         frames = []; late = 0; longest = 0

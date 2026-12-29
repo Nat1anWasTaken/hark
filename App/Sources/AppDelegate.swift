@@ -26,6 +26,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         makeStatusItem()
+        bar.position = { [model] in BarPosition(rawValue: model.settings.barPosition) ?? .center }
+        bar.maxHeight = { [model] in CGFloat(model.settings.barMaxHeight) }
         #if DEMO
         if ProcessInfo.processInfo.environment["HARK_DEMO"] == "settings" {
             try? model.profiles.installTemplates()

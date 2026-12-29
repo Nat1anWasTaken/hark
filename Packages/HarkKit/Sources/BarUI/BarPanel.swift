@@ -29,6 +29,9 @@ final class BarPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
+    /// The empty margin may reach past the edges of the screen.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         onKeyEquivalent(event) || super.performKeyEquivalent(with: event)
     }
