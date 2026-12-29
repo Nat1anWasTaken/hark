@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.1.3](https://github.com/Nat1anWasTaken/hark/compare/v0.1.2...v0.1.3) (2026-12-29)
+
+
+### Features
+
+* **bar:** offer the rest of an earlier prompt while typing ([05e12b3](https://github.com/Nat1anWasTaken/hark/commit/05e12b3f7a54864959ac79166cf297b9fc30452c))
+
+
+### Bug Fixes
+
+* **bar:** focus the prompt before the bar takes the keyboard ([8de2024](https://github.com/Nat1anWasTaken/hark/commit/8de20240fae954b70728b4f6a10e5b9193054ead))
+* **bar:** make room for a new line as soon as it's typed ([1683fb9](https://github.com/Nat1anWasTaken/hark/commit/1683fb91782d594129ba97a559105e126cb93aa5))
+
+
+### Performance Improvements
+
+* **bar:** don't animate the prompt's opacity after every key ([bd46e8c](https://github.com/Nat1anWasTaken/hark/commit/bd46e8c176846897d5cb80dfd262f082d7dc7d9a))
+
 ## [0.1.2](https://github.com/Nat1anWasTaken/hark/compare/v0.1.1...v0.1.2) (2026-12-29)
 
 
