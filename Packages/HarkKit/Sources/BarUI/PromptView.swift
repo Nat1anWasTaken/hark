@@ -335,7 +335,10 @@ private final class PromptTextView: NSTextView {
         p.lineBreakMode = .byTruncatingTail
         attributes[.paragraphStyle] = p
         let origin = textContainerOrigin
-        (ghost as NSString).draw(
+        // There's only room for one line; say so if there are more.
+        let first = ghost.prefix { !$0.isNewline }
+        let shown = first.count < ghost.count ? first + "…" : first
+        (String(shown) as NSString).draw(
             in: NSRect(x: origin.x + x, y: origin.y + line.minY, width: max(0, bounds.width - x), height: line.height),
             withAttributes: attributes
         )

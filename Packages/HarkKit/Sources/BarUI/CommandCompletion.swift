@@ -2,7 +2,8 @@ import AppKit
 import RunCore
 
 /// Completes commands in the prompt: decides when the menu is there, what's
-/// in it, and what the keys do meanwhile.
+/// in it, and what the keys do meanwhile. Anything else is completed from what
+/// was sent before, without a menu.
 final class CommandCompletion {
     /// A command is being typed, so `commands` had better be up to date.
     var onWant: () -> Void = {}
@@ -11,6 +12,8 @@ final class CommandCompletion {
     var onChange: () -> Void = {}
     /// Whether the prompt is being written at all right now.
     var isAllowed: () -> Bool = { true }
+    /// Prompts sent before, oldest first.
+    var history: () -> [String] = { [] }
 
     var commands: [Command] = [] {
         didSet {
@@ -86,16 +89,28 @@ final class CommandCompletion {
 
     // MARK: Keys
 
-    /// Whether the key was for the menu.
+    /// Everything that takes the caret on towards the end.
+    private static let forward: Set<Selector> = [
+        #selector(NSResponder.moveRight(_:)), #selector(NSResponder.moveForward(_:)),
+        #selector(NSResponder.moveWordRight(_:)), #selector(NSResponder.moveWordForward(_:)),
+        #selector(NSResponder.moveToEndOfLine(_:)), #selector(NSResponder.moveToRightEndOfLine(_:)),
+        #selector(NSResponder.moveToEndOfParagraph(_:)), #selector(NSResponder.scrollToEndOfDocument(_:)),
+    ]
+
+    /// Whether the key was for the menu, or took what's shown after the text.
     func handle(_ key: Selector) -> Bool {
+        let isRepeat = NSApplication.shared.currentEvent.map { $0.type == .keyDown && $0.isARepeat } ?? false
         guard menu.isOpen else {
+            if Self.forward.contains(key), !isRepeat, let rest = remembered {
+                prompt.replace(prompt.selection, with: rest)
+                return true
+            }
             guard key == #selector(NSResponder.insertTab(_:)) || key == #selector(NSResponder.complete(_:)), token != nil else { return false }
             isDismissed = false
             seen = nil
             update()
             return true
         }
-        let isRepeat = NSApplication.shared.currentEvent.map { $0.type == .keyDown && $0.isARepeat } ?? false
         switch key {
         case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.insertBacktab(_:)):
             move(by: -1, wrapping: !isRepeat)
@@ -110,10 +125,7 @@ final class CommandCompletion {
         case #selector(NSResponder.insertNewline(_:)):
             if NSApplication.shared.currentEvent?.modifierFlags.contains(.shift) == true { return false }
             if !isRepeat { run() }
-        case #selector(NSResponder.moveRight(_:)), #selector(NSResponder.moveForward(_:)),
-             #selector(NSResponder.moveWordRight(_:)), #selector(NSResponder.moveWordForward(_:)),
-             #selector(NSResponder.moveToEndOfLine(_:)), #selector(NSResponder.moveToRightEndOfLine(_:)),
-             #selector(NSResponder.moveToEndOfParagraph(_:)), #selector(NSResponder.scrollToEndOfDocument(_:)):
+        case _ where Self.forward.contains(key):
             // Only where the caret can't go any further. Held down, it would
             // get there and take whatever happens to be selected.
             guard prompt.isAtEnd, !isRepeat else { return false }
@@ -178,8 +190,24 @@ final class CommandCompletion {
             guard name.lowercased().hasPrefix(token.query.lowercased()) else { return "" }
             return String(name.dropFirst(token.query.count))
         }
-        guard let name = CommandToken.awaitingInput(in: prompt.string) else { return "" }
-        return commands.first { $0.name == name }?.hint ?? ""
+        return hint ?? remembered ?? ""
+    }
+
+    /// What the command that was just typed is waiting for.
+    private var hint: String? {
+        guard let name = CommandToken.awaitingInput(in: prompt.string),
+              let hint = commands.first(where: { $0.name == name })?.hint, !hint.isEmpty else { return nil }
+        return hint
+    }
+
+    /// The rest of the last prompt that began like this one. A single letter
+    /// begins too many of them to be worth a guess.
+    private var remembered: String? {
+        guard isAllowed(), prompt.isTyped, !prompt.isComposing, prompt.isAtEnd, token == nil, hint == nil else { return nil }
+        let typed = prompt.string
+        guard typed.count > 1, typed.last?.isNewline == false else { return nil }
+        // Asked after every key, so nothing here may count characters.
+        return history().last { $0.hasPrefix(typed) && $0 != typed }.map { String($0.dropFirst(typed.count)) }
     }
 
     /// The keyboard stays in the prompt, so VoiceOver has to be told.

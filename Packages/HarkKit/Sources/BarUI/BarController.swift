@@ -87,6 +87,7 @@ public final class BarController: NSObject, NSWindowDelegate {
         completion.onWant = { [weak self] in self?.onWantCommands() }
         completion.onSubmit = { [weak self] in self?.submit() }
         completion.onChange = { [weak self] in self?.view.retarget() }
+        completion.history = { [weak self] in self?.history() ?? [] }
         completion.isAllowed = { [weak self] in self.map { $0.phase != .running && $0.dictation == .off } ?? false }
         view.send.onPress = { [weak self] in self?.sendPressed() }
         view.mic.onPress = { [weak self] in

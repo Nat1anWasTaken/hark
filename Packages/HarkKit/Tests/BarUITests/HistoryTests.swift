@@ -26,6 +26,8 @@ import Testing
     }
 
     func up() { text.doCommand(by: #selector(NSResponder.moveUp(_:))) }
+    func right() { text.doCommand(by: #selector(NSResponder.moveRight(_:))) }
+    func type(_ s: String) { for c in s { text.insertText(String(c), replacementRange: NSRange(location: NSNotFound, length: 0)) } }
     func down() { text.doCommand(by: #selector(NSResponder.moveDown(_:))) }
 }
 
@@ -98,4 +100,43 @@ import Testing
     r.bar.type("two")
     r.up()
     #expect(r.sent == ["two"] && r.prompt.string == "one")
+}
+
+@MainActor @Test func theLastPromptThatBeganLikeThisIsOffered() async throws {
+    let r = try Recaller(["fix the login", "fix the tests\nand lint", "看一下這個 PR"])
+    r.type("f")
+    #expect(r.prompt.ghost == "")
+    r.type("ix")
+    #expect(r.prompt.ghost == " the tests\nand lint")
+    r.type(" the l")
+    #expect(r.prompt.ghost == "ogin")
+    // Changes within one event are undone together.
+    try await Task.sleep(for: .milliseconds(20))
+    r.right()
+    #expect(r.prompt.string == "fix the login" && r.prompt.isAtEnd && r.prompt.ghost == "")
+    r.text.undoManager?.undo()
+    #expect(r.prompt.string == "fix the l")
+    r.bar.type("看一")
+    #expect(r.prompt.ghost == "下這個 PR")
+}
+
+@MainActor @Test func nothingIsOfferedInTheMiddleOrWhileComposing() throws {
+    let r = try Recaller(["one two"])
+    r.type("one")
+    r.prompt.selection = NSRange(location: 2, length: 0)
+    #expect(r.prompt.ghost == "")
+    r.right()
+    #expect(r.prompt.string == "one", "it only moved")
+    r.text.setMarkedText("ㄅ", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+    #expect(r.prompt.ghost == "")
+    r.text.unmarkText()
+    r.up()
+    #expect(r.prompt.string == "one two" && r.prompt.ghost == "")
+}
+
+@MainActor @Test func aSentPromptIsWhatWasSeen() throws {
+    let r = try Recaller(["one two"])
+    r.type("one")
+    r.bar.submit()
+    #expect(r.sent == ["one"], "Enter never takes the offer")
 }
