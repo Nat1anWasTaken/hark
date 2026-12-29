@@ -75,7 +75,7 @@ final class TranscriptView: NSView {
 
     private let scroll = FollowingScrollView()
     private let document = FlippedView()
-    private let mask = CAGradientLayer()
+    private let fade = EdgeFade()
     private var blocks: [Block] = []
     private var rows: [String: ActivityRow] = [:]
     private var buffer: [RunEvent] = []
@@ -259,35 +259,15 @@ final class TranscriptView: NSView {
         return moving
     }
 
-    // MARK: Edges
-
-    private func updateMask() {
-        guard contentHeight > bounds.height + 1, bounds.height > 0 else {
-            if layer?.mask != nil { layer?.mask = nil }
-            return
-        }
-        if layer?.mask == nil { layer?.mask = mask }
-        let y = scroll.contentView.bounds.origin.y
-        let edge = min(18 / bounds.height, 0.5)
-        // Fades in over the first few points scrolled, rather than popping.
-        let above = 1 - min(1, max(0, y) / 18)
-        let below = 1 - min(1, max(0, contentHeight - bounds.height - y) / 18)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        mask.frame = bounds
-        mask.colors = [above, 1, 1, below].map { CGColor(gray: 0, alpha: $0) }
-        mask.locations = [0, NSNumber(value: edge), NSNumber(value: 1 - edge), 1]
-        mask.startPoint = CGPoint(x: 0.5, y: 0)
-        mask.endPoint = CGPoint(x: 0.5, y: 1)
-        CATransaction.commit()
-    }
+    private func updateMask() { fade.update(self, scrolled: scroll.contentView.bounds.origin.y, of: contentHeight) }
 }
 
 final class FlippedView: NSView {
     override var isFlipped: Bool { true }
 }
 
-private final class FollowingScrollView: NSScrollView {
+/// Tells when it's scrolled by hand.
+final class FollowingScrollView: NSScrollView {
     var onUserScroll: () -> Void = {}
 
     override init(frame: NSRect) {
