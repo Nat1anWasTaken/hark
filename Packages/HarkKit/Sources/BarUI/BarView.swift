@@ -84,7 +84,7 @@ final class BarView: NSView {
         copyButton.alphaValue = 0
         copyButton.onPress = { [weak self] in self?.copyReply() }
 
-        prompt.onHeightChange = { [weak self] in self?.retarget() }
+        prompt.onHeightChange = { [weak self] in self?.promptChanged() }
         transcript.needsFrames = { [weak self] in self?.loop.start() }
         commandMenu.needsFrames = { [weak self] in self?.loop.start() }
         applyColours()
@@ -130,6 +130,21 @@ final class BarView: NSView {
 
     private var promptWidth: CGFloat { Self.width - Self.inset - 2 * RoundButton.size - 6 - 14 - 12 }
     private var innerWidth: CGFloat { Self.width - 2 * Self.inset }
+
+    /// Asked after every key, and most of them don't change the height.
+    private func promptChanged() {
+        let height = prompt.fittingHeight(width: promptWidth)
+        // A line begun by typing is there at once: growing towards it would
+        // scroll the lines above away and back again.
+        let isBehind = (prompt.isTyped || prompt.isComposing) && !prompt.isDictating && height > promptHeight.value
+        guard isBehind || height != promptHeight.target else { return }
+        retarget()
+        guard isBehind else { return }
+        promptHeight.snap()
+        place()
+        // Before the text view scrolls to the caret.
+        prompt.layoutSubtreeIfNeeded()
+    }
 
     /// Work out where the heights should end up, then animate there.
     func retarget() {

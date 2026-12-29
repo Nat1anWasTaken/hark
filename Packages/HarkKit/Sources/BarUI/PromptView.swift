@@ -26,6 +26,7 @@ final class PromptView: NSView, NSTextViewDelegate {
     /// Where dictated text goes while listening.
     private var dictation: NSRange?
     private var applyingDictation = false
+    var isDictating: Bool { dictation != nil }
 
     override var isFlipped: Bool { true }
 
@@ -33,6 +34,7 @@ final class PromptView: NSView, NSTextViewDelegate {
         super.init(frame: .zero)
         text.placeholder = placeholder
         text.delegate = self
+        text.onCompose = { [weak self] in self?.onHeightChange() }
         text.drawsBackground = false
         text.isRichText = false
         text.allowsUndo = true
@@ -69,6 +71,10 @@ final class PromptView: NSView, NSTextViewDelegate {
         super.layout()
         scroll.frame = bounds
         if text.frame.width != bounds.width { text.frame.size.width = bounds.width }
+        // Whatever was scrolled away for want of room comes back.
+        if bounds.height >= fittingHeight(width: bounds.width), bounds.height < Self.lineHeight * Self.maxLines {
+            scroll.contentView.scroll(to: .zero)
+        }
     }
 
     // MARK: Content
@@ -296,6 +302,9 @@ final class PromptView: NSView, NSTextViewDelegate {
 private final class PromptTextView: NSTextView {
     var placeholder = "" { didSet { if placeholder != oldValue { needsDisplay = true } } }
     var ghost = "" { didSet { if ghost != oldValue { needsDisplay = true } } }
+    /// Text that an input method hasn't settled on changed. The delegate only
+    /// hears of it once it's settled.
+    var onCompose: () -> Void = {}
     /// The key being handled, for commands that more than one key sends.
     private(set) var pressed: NSEvent.SpecialKey?
 
@@ -334,6 +343,7 @@ private final class PromptTextView: NSTextView {
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
         needsDisplay = true
+        onCompose()
     }
 
     /// The panel floats over other apps, so the menu bar isn't there to

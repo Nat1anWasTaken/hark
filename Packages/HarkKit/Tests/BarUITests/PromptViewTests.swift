@@ -97,3 +97,15 @@ private nonisolated let presses: [Press] = [
     try typist.press(String(NSEvent.SpecialKey.pageUp.unicodeScalar), 116, .function)
     #expect(typist.text.selectedRange().location <= 3)
 }
+
+/// The delegate isn't told about text that is still being composed.
+@MainActor @Test func composingAsksForRoomToo() throws {
+    let typist = try Typist()
+    var heights: [CGFloat] = []
+    typist.prompt.onHeightChange = { heights.append(typist.prompt.fittingHeight(width: 400)) }
+    let long = String(repeating: "字", count: 30)
+    typist.text.setMarkedText(long, selectedRange: NSRange(location: 30, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+    #expect(heights.last == 2 * PromptView.lineHeight)
+    typist.text.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+    #expect(heights.last == PromptView.lineHeight)
+}
