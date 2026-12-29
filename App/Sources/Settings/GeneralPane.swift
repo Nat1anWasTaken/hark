@@ -59,7 +59,7 @@ struct GeneralPane: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 560)
+        .frame(width: SettingsWindow.paneWidth)
         .fixedSize(horizontal: false, vertical: true)
         .onAppear { profiles = model.profiles.list() }
         .onChange(of: opensAtLogin) { _, on in

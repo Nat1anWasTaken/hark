@@ -20,7 +20,7 @@ struct ShortcutsPane: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 640, height: 420)
+        .frame(width: SettingsWindow.paneWidth, height: 420)
         .onAppear { profiles = model.profiles.list() }
         .onDisappear { stop() }
         // The permission may have been given meanwhile.

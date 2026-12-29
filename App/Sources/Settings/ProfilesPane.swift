@@ -42,7 +42,7 @@ struct ProfilesPane: View {
                 Text("選一個 profile").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(width: 760, height: 520)
+        .frame(width: SettingsWindow.paneWidth, height: 520)
         .onAppear {
             reload()
             selection = entries.contains { $0.id == model.settings.defaultProfile } ? model.settings.defaultProfile : entries.first?.id
