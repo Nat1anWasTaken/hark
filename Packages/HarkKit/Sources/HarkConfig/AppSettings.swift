@@ -1,0 +1,75 @@
+import Foundation
+import Hotkeys
+import STTCore
+
+/// What the settings screen changes, in `settings.json`. API keys are not in
+/// here; they're in the Keychain.
+public struct AppSettings: Codable, Sendable, Equatable {
+    public struct Speech: Codable, Sendable, Equatable {
+        public var provider = "apple"
+        /// Settings of each provider, by its id.
+        public var providers: [String: Settings] = [:]
+        /// Turn simplified characters into traditional ones.
+        public var traditional = false
+
+        public init() {}
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            provider = try c.decodeIfPresent(String.self, forKey: .provider) ?? provider
+            providers = try c.decodeIfPresent([String: Settings].self, forKey: .providers) ?? providers
+            traditional = try c.decodeIfPresent(Bool.self, forKey: .traditional) ?? traditional
+        }
+    }
+
+    public var defaultProfile = Template.defaultProfile
+    public var speech = Speech()
+    /// Press ⌥Space to open the bar; keep it down to talk.
+    public var shortcuts = [
+        Shortcut(keys: "option+space", action: .open),
+        Shortcut(keys: "option+space", hold: true, action: .talk),
+    ]
+
+    public init() {}
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        defaultProfile = try c.decodeIfPresent(String.self, forKey: .defaultProfile) ?? defaultProfile
+        speech = try c.decodeIfPresent(Speech.self, forKey: .speech) ?? speech
+        shortcuts = try c.decodeIfPresent([Shortcut].self, forKey: .shortcuts) ?? shortcuts
+    }
+
+    public static var url: URL { ProfileStore.home.appending(path: "settings.json") }
+
+    /// Missing settings are the defaults. Broken ones are too, but only once
+    /// the file has been copied aside, so that saving can't lose it.
+    /// - Returns: also why nothing may be saved over what's there, if so.
+    public static func load(from url: URL = url) -> (settings: AppSettings, blocked: String?) {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
+            return (AppSettings(), nil)
+        } catch {
+            return (AppSettings(), "無法讀取 settings.json，所以變更不會儲存：\(error.localizedDescription)")
+        }
+        let d = JSONDecoder()
+        d.allowsJSON5 = true
+        if let s = try? d.decode(AppSettings.self, from: data) { return (s, nil) }
+        for n in 1...99 {
+            let copy = url.appendingPathExtension(n == 1 ? "bak" : "bak\(n)")
+            if (try? Data(contentsOf: copy)) == data { return (AppSettings(), nil) }
+            guard !FileManager.default.fileExists(atPath: copy.path) else { continue }
+            if (try? data.write(to: copy, options: .withoutOverwriting)) != nil { return (AppSettings(), nil) }
+            break
+        }
+        return (AppSettings(), "settings.json 的內容有誤，而且無法備份，所以變更不會儲存。")
+    }
+
+    public func save(to url: URL = url) throws {
+        let e = JSONEncoder()
+        e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        var clean = self
+        for id in clean.speech.providers.keys { clean.speech.providers[id]?.values[Field.apiKey] = nil }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try e.encode(clean).write(to: url.resolvingSymlinksInPath(), options: .atomic)
+    }
+}
