@@ -9,6 +9,8 @@ import Testing
     #expect(AppSettings.load(from: url) == (AppSettings(), nil))
     var s = AppSettings()
     s.defaultProfile = "pi"
+    s.barPosition = "bottom"
+    s.barMaxHeight = 800
     s.speech.providers["soniox"] = Settings(["api_key": "secret!", "model": "m", "n": 3])
     try s.save(to: url)
     #expect(try !String(contentsOf: url, encoding: .utf8).contains("secret!"))

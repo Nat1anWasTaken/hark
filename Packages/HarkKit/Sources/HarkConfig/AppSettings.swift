@@ -22,6 +22,11 @@ public struct AppSettings: Codable, Sendable, Equatable {
     }
 
     public var defaultProfile = Template.defaultProfile
+    /// A `BarPosition` by name. Text, so that a name this version doesn't
+    /// know can't make the whole file unreadable.
+    public var barPosition = "center"
+    /// How tall the bar may get, in points.
+    public var barMaxHeight = 560.0
     public var speech = Speech()
     /// Press ⌥Space to open the bar; keep it down to talk.
     public var shortcuts = [
@@ -33,6 +38,8 @@ public struct AppSettings: Codable, Sendable, Equatable {
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         defaultProfile = try c.decodeIfPresent(String.self, forKey: .defaultProfile) ?? defaultProfile
+        barPosition = try c.decodeIfPresent(String.self, forKey: .barPosition) ?? barPosition
+        barMaxHeight = try c.decodeIfPresent(Double.self, forKey: .barMaxHeight) ?? barMaxHeight
         speech = try c.decodeIfPresent(Speech.self, forKey: .speech) ?? speech
         shortcuts = try c.decodeIfPresent([Shortcut].self, forKey: .shortcuts) ?? shortcuts
     }

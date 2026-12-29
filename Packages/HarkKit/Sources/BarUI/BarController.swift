@@ -12,6 +12,10 @@ public final class BarController: NSObject, NSWindowDelegate {
     public var onHiddenEvent: (HiddenEvent) -> Void = { _ in }
     /// The demo turns this off, so it never takes keys from whoever is typing.
     public var takesFocus = true
+    /// Where the bar opens; asked at every showing.
+    public var position: () -> BarPosition = { .center }
+    /// How tall the bar may get, if the screen has room; asked at every showing.
+    public var maxHeight: () -> CGFloat = { BarPosition.defaultMaxHeight }
     /// Demo builds measure frames through this.
     public var onFrame: ((CFTimeInterval, CFTimeInterval) -> Void)? {
         get { view.loop.onFrame }
@@ -114,15 +118,15 @@ public final class BarController: NSObject, NSWindowDelegate {
         }, completionHandler: { MainActor.assumeIsolated { then?() } })
     }
 
-    /// On the screen with the pointer, a little above the middle.
+    /// On the screen with the pointer.
     private func place() {
         let mouse = NSEvent.mouseLocation
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main else { return }
-        let area = screen.visibleFrame
-        let top = area.maxY - area.height * 0.22
-        view.maxHeight = min(560, top - area.minY - 24)
-        let size = NSSize(width: BarView.width + 2 * BarView.margin, height: view.maxHeight + 2 * BarView.margin)
-        panel.setFrame(NSRect(x: (area.midX - size.width / 2).rounded(), y: (top + BarView.margin - size.height).rounded(), width: size.width, height: size.height), display: false)
+        let position = position()
+        let (frame, maxHeight) = position.place(in: screen.visibleFrame, tallest: self.maxHeight())
+        panel.setFrame(frame, display: false)
+        view.growsUp = position.growsUp
+        view.maxHeight = maxHeight
     }
 
     public func windowDidResignKey(_ notification: Notification) { hide() }
@@ -386,6 +390,7 @@ public final class BarController: NSObject, NSWindowDelegate {
 
     // MARK: For the demo build
 
+    public var frame: NSRect { panel.frame }
     public var question: PermissionRequest? { questions.first }
     public func allow() { if let q = questions.first, let o = view.permission.primary { answer(q.id, o.id) } }
     public var contents: String { [view.transcript.plainText, view.footer == .notice ? view.notice.message : ""].joined(separator: "\n") }
