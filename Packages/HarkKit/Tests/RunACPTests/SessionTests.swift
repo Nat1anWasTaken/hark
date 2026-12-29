@@ -204,8 +204,13 @@ private let cancelledOutcome = #"{"outcome":"cancelled"}"#
         """)
         defer { agent.delete() }
         let session = agent.session()
-        let began = ContinuousClock.now
-        let events = await play(session) { if $0 == .text("go") { session.abandon() } }
+        // From here, as starting the agent can take long on a busy machine.
+        var began = ContinuousClock.now
+        let events = await play(session) {
+            guard $0 == .text("go") else { return }
+            began = .now
+            session.abandon()
+        }
         #expect(failure(events) != nil)
         #expect(ContinuousClock.now - began < .seconds(8))
         #expect(try await agent.isGone())
