@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.2](https://github.com/Nat1anWasTaken/hark/compare/v0.1.1...v0.1.2) (2026-12-29)
+
+
+### Features
+
+* **acp:** list an agent's commands and reopen its sessions ([7c60998](https://github.com/Nat1anWasTaken/hark/commit/7c60998f59ebbae43ea5a16dbda4fe37c5c73d67))
+* **app:** go on with the last conversation of an ACP agent ([c84f6a9](https://github.com/Nat1anWasTaken/hark/commit/c84f6a982a1b973575aadf0a25d7dd8ebc8ac9d7))
+* **bar:** bring back earlier prompts with the arrow keys ([b44a4c3](https://github.com/Nat1anWasTaken/hark/commit/b44a4c326c235fa39ac70fcbf1cd03abc01c5148))
+* **bar:** complete commands after a slash ([65c1d11](https://github.com/Nat1anWasTaken/hark/commit/65c1d118cba2fb25a1139d506a8e442a4668f8b6))
+* **bar:** make the usual editing keys work in the prompt ([c645cb0](https://github.com/Nat1anWasTaken/hark/commit/c645cb06ba58683292cdf3f80198d43a725b6080))
+* **hotkeys:** let a modifier on its own be pressed slowly ([be6b578](https://github.com/Nat1anWasTaken/hark/commit/be6b578058f83c4042073ad4b0f015b40dcf94fd))
+
 ## [0.1.1](https://github.com/Nat1anWasTaken/hark/compare/v0.1.0...v0.1.1) (2026-12-29)
 
 
