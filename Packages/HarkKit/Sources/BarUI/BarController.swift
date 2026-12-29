@@ -119,9 +119,10 @@ public final class BarController: NSObject, NSWindowDelegate {
             view.animateScale(shown: true)
             fade(to: 1, Motion.showFade)
         }
+        // First, so that the text is there for the very first key.
+        view.prompt.focus()
         guard takesFocus else { panel.orderFrontRegardless(); return }
         panel.makeKeyAndOrderFront(nil)
-        view.prompt.focus()
     }
 
     public func hide() {
