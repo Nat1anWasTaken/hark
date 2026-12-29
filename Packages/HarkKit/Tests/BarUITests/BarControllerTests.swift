@@ -146,6 +146,22 @@ private final class Harness {
     #expect(h.prompts == ["First part second."])
 }
 
+@Test func onlyASlowConnectionShows() async {
+    let mic = MicButton(frame: .zero)
+    mic.isListening = true
+    mic.isConnecting = true
+    #expect(!mic.isWaiting)
+    mic.isConnecting = false
+    try? await Task.sleep(for: .seconds(Motion.patience * 1.5))
+    #expect(!mic.isWaiting)
+
+    mic.isConnecting = true
+    for _ in 0..<400 where !mic.isWaiting { try? await Task.sleep(for: .milliseconds(5)) }
+    #expect(mic.isWaiting)
+    mic.isConnecting = false
+    #expect(!mic.isWaiting)
+}
+
 // MARK: Nothing approved by accident
 
 private func question(_ id: String) -> PermissionRequest {
