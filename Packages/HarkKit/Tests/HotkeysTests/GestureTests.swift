@@ -118,6 +118,29 @@ private struct Player {
     #expect(p.log == ["0↓ 300", "1↓ 1500", "2↓ 2600"])
 }
 
+@Test func aModifierOnItsOwnMayBeSlow() {
+    var p = Player("fn", "ctrl+b", "~right_option")
+    p.tap("fn", for: 900)
+    #expect(p.log == ["0↓ 900"])
+    #expect(p.machine.deadline == nil)
+    // Still not a tap if it was used for something else.
+    p.hold("fn"); p.wait(500); p.activity += 1; p.wait(500); p.hold("")
+    p.hold("fn"); p.wait(500); p.machine.spoil(); p.wait(500); p.hold("")
+    #expect(p.log.count == 1)
+}
+
+@Test func aSlowTapIsNoTapIfTheKeyDoesMore() {
+    for other in ["~cmd", "cmd cmd", "ctrl+k cmd"] {
+        var p = Player("cmd", other)
+        p.tap("cmd", for: 600)
+        p.wait(1000)
+        #expect(!p.log.contains { $0.hasPrefix("0↓") })
+        p.tap("cmd")
+        p.wait(1000)
+        #expect(p.log.filter { $0.hasPrefix("0↓") }.count == 1)
+    }
+}
+
 @Test func slowTapsAreNotADouble() {
     var p = Player("cmd cmd")
     p.tap("cmd"); p.wait(300); p.tap("cmd")

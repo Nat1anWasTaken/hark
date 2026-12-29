@@ -12,7 +12,8 @@ nonisolated struct GestureMachine {
     struct Timing {
         /// Between presses of the same keys.
         var multiTap: TimeInterval = 0.25
-        /// Longer than this is a hold, and no longer a tap.
+        /// Longer than this is a hold, and no longer a tap if the same keys
+        /// are also held or part of a sequence.
         var hold: TimeInterval = 0.25
         /// Between different steps.
         var step: TimeInterval = 1
@@ -128,7 +129,7 @@ nonisolated struct GestureMachine {
             gesture?.judged = false
         } else if new.isEmpty, let g = gesture {
             gesture = nil
-            if !g.spoiled, g.activity == now.activity, now.time - g.began < timing.hold {
+            if !g.spoiled, g.activity == now.activity, now.time - g.began < timing.hold || !mustBeQuick(g.peak) {
                 out += take(.modifiers(g.peak), at: now)
             }
         } else if new != old {
@@ -227,6 +228,13 @@ nonisolated struct GestureMachine {
         }
         let next = find(waiting, at: depth)
         return next.isEmpty ? (find(entries.indices, at: 0), false) : (next, true)
+    }
+
+    /// A slow tap of these could be mistaken for something else.
+    private func mustBeQuick(_ held: Set<Modifier>) -> Bool {
+        entries.contains { entry in
+            (entry.hold || entry.steps.count > 1) && entry.steps.contains { $0.matches(modifiers: held) }
+        }
     }
 
     /// The next step repeats the one just done.
