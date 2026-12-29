@@ -102,6 +102,7 @@ final class PromptView: NSView, NSTextViewDelegate {
     var isEditable: Bool {
         get { text.isEditable }
         set {
+            guard newValue != text.isEditable else { return }
             text.isEditable = newValue
             text.animator().alphaValue = newValue ? 1 : 0.6
         }
