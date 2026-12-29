@@ -248,14 +248,28 @@ final class MicButton: RoundButton {
         guard isListening else { return }
         history.insert(max(0, min(1, level)), at: 0)
         history.removeLast()
-        CATransaction.begin()
-        CATransaction.setAnimationDuration(0.09)
-        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
         for (i, bar) in bars.enumerated() {
             let d = abs(i - 2)
             let reach: CGFloat = [1, 0.8, 0.55][d]
-            bar.bounds.size.height = Self.minBar + (Self.maxBar - Self.minBar) * history[d] * reach
+            // In whole points, so the noise of a quiet room rarely moves them
+            // and there is nothing to draw.
+            let height = (Self.minBar + (Self.maxBar - Self.minBar) * history[d] * reach).rounded()
+            guard height != bar.bounds.height else { continue }
+            let a = CABasicAnimation(keyPath: "bounds.size.height")
+            a.fromValue = bar.presentation()?.bounds.height ?? bar.bounds.height
+            a.toValue = height
+            a.duration = 0.09
+            a.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            a.preferredFrameRateRange = Motion.calm
+            Self.still { bar.bounds.size.height = height }
+            bar.add(a, forKey: "level")
         }
+    }
+
+    private static func still(_ body: () -> Void) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        body()
         CATransaction.commit()
     }
 

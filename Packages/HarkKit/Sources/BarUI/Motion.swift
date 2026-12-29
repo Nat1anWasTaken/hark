@@ -18,6 +18,10 @@ enum Motion {
     static let rowRise: CGFloat = 6
     static let swap: TimeInterval = 0.18
 
+    /// Enough for the small bars, which move for as long as someone talks.
+    /// Each frame costs the window server a redraw of the glass around them.
+    static let calm = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+
     static var reduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     static func showSpring(_ keyPath: String) -> CASpringAnimation {
