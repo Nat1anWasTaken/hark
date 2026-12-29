@@ -1,4 +1,5 @@
 import AVFoundation
+import Speech
 import STTCore
 import STTTesting
 import Testing
@@ -28,8 +29,9 @@ import Testing
     }
 }
 
-/// The real thing, on this Mac, with a synthetic voice.
-@Test(.timeLimit(.minutes(1))) func appleTranscribes() async throws {
+/// The real thing, on this Mac, with a synthetic voice. Virtual machines, such
+/// as the CI runners, have no on-device transcriber.
+@Test(.enabled(if: SpeechTranscriber.isAvailable, "no on-device transcriber"), .timeLimit(.minutes(1))) func appleTranscribes() async throws {
     let file = FileManager.default.temporaryDirectory.appending(path: "hark-say-\(UUID()).wav")
     defer { try? FileManager.default.removeItem(at: file) }
     let say = Process()
