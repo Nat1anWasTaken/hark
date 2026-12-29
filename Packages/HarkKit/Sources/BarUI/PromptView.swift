@@ -166,6 +166,34 @@ final class PromptView: NSView, NSTextViewDelegate {
         case #selector(NSResponder.cancelOperation(_:)):
             onCancel()
             return true
+        // Home and End (fn-← and fn-→) only scroll by default, and with shift
+        // select to the ends of the whole text. Keep them to the line.
+        case #selector(NSResponder.scrollToBeginningOfDocument(_:)):
+            textView.moveToBeginningOfLine(nil)
+            return true
+        case #selector(NSResponder.scrollToEndOfDocument(_:)):
+            textView.moveToEndOfLine(nil)
+            return true
+        // ⇧⌘↑ and ⇧⌘↓ send these too, and still mean the whole text.
+        case #selector(NSResponder.moveToBeginningOfDocumentAndModifySelection(_:))
+            where text.pressed == .home:
+            textView.moveToBeginningOfLineAndModifySelection(nil)
+            return true
+        case #selector(NSResponder.moveToEndOfDocumentAndModifySelection(_:))
+            where text.pressed == .end:
+            textView.moveToEndOfLineAndModifySelection(nil)
+            return true
+        // Page Up and Page Down take the caret along.
+        case #selector(NSResponder.scrollPageUp(_:)):
+            textView.pageUp(nil)
+            return true
+        case #selector(NSResponder.scrollPageDown(_:)):
+            textView.pageDown(nil)
+            return true
+        // ⌃↩ would insert a line separator, which a command won't take for a newline.
+        case #selector(NSResponder.insertLineBreak(_:)):
+            textView.insertNewlineIgnoringFieldEditor(nil)
+            return true
         default:
             return false
         }
@@ -187,6 +215,14 @@ final class PromptView: NSView, NSTextViewDelegate {
 
 private final class PromptTextView: NSTextView {
     var placeholder = ""
+    /// The key being handled, for commands that more than one key sends.
+    private(set) var pressed: NSEvent.SpecialKey?
+
+    override func keyDown(with event: NSEvent) {
+        pressed = event.specialKey
+        defer { pressed = nil }
+        super.keyDown(with: event)
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
@@ -218,10 +254,26 @@ enum EditingKeys {
         switch (flags, key) {
         case (.command, "c"): view.copy(nil)
         case (.command, "x") where view.isEditable: view.cut(nil)
-        case (.command, "v") where view.isEditable: view.pasteAsPlainText(nil)
+        case (.command, "v") where view.isEditable,
+             ([.command, .shift], "v") where view.isEditable,
+             ([.command, .shift, .option], "v") where view.isEditable: view.pasteAsPlainText(nil)
         case (.command, "a"): view.selectAll(nil)
         case (.command, "z") where view.isEditable: view.undoManager?.undo()
         case ([.command, .shift], "z") where view.isEditable: view.undoManager?.redo()
+        default: return view.isEditable && !view.hasMarkedText() && move(event.specialKey, flags, in: view)
+        }
+        return true
+    }
+
+    /// Keys macOS leaves unbound: Home and End with ⌘ or ⌃ go to the ends of
+    /// the whole text, and ⌘⌦ mirrors ⌘⌫.
+    private static func move(_ key: NSEvent.SpecialKey?, _ flags: NSEvent.ModifierFlags, in view: NSTextView) -> Bool {
+        switch (key, flags) {
+        case (.home, .command), (.home, .control): view.moveToBeginningOfDocument(nil)
+        case (.end, .command), (.end, .control): view.moveToEndOfDocument(nil)
+        case (.home, [.command, .shift]), (.home, [.control, .shift]): view.moveToBeginningOfDocumentAndModifySelection(nil)
+        case (.end, [.command, .shift]), (.end, [.control, .shift]): view.moveToEndOfDocumentAndModifySelection(nil)
+        case (.deleteForward, .command): view.deleteToEndOfLine(nil)
         default: return false
         }
         return true
