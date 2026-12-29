@@ -46,6 +46,8 @@ public final class BarController: NSObject, NSWindowDelegate {
     public var isRunning: Bool { phase == .running }
     private enum Dictation { case off, listening, settling }
     private var dictation = Dictation.off
+    /// Recording, but nobody is on the other end yet.
+    private var connecting = false
     /// Enter was pressed while words were still on their way.
     private var submitAfterDictation = false
     public var isListening: Bool { dictation == .listening }
@@ -304,6 +306,7 @@ public final class BarController: NSObject, NSWindowDelegate {
             if phase == .done { clearRun() }
             if view.footer == .notice { view.showFooter(nil) }
             dictation = .listening
+            connecting = false
             submitAfterDictation = false
             view.prompt.beginDictation()
         } else {
@@ -315,6 +318,14 @@ public final class BarController: NSObject, NSWindowDelegate {
     }
 
     public func setLevel(_ level: Float) { view.mic.setLevel(CGFloat(level)) }
+
+    /// Whether the speech service is still being reached. What's said
+    /// meanwhile is kept, so the bar goes on listening.
+    public func setConnecting(_ on: Bool) {
+        guard dictation != .off else { return }
+        connecting = on
+        refresh()
+    }
 
     public func setDictation(finalized: String, volatile: String) {
         guard dictation != .off else { return }
@@ -380,6 +391,7 @@ public final class BarController: NSObject, NSWindowDelegate {
         view.send.isEnabled = phase == .running || !trimmed.isEmpty
         view.mic.isEnabled = phase != .running && dictation != .settling
         view.mic.isListening = dictation == .listening
+        view.mic.isConnecting = dictation == .listening && connecting
         view.mic.isSettling = dictation == .settling
         view.prompt.isEditable = phase != .running
     }

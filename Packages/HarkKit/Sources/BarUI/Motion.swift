@@ -18,6 +18,14 @@ enum Motion {
     static let rowRise: CGFloat = 6
     static let swap: TimeInterval = 0.18
 
+    /// How long connecting may take before the microphone shows it, so a
+    /// quick connection doesn't flicker.
+    static let patience: TimeInterval = 0.3
+    /// One way of the wave through the bars while connecting.
+    static let wave: TimeInterval = 0.7
+    /// The bars changing colour, and how much later each one outwards does.
+    static let tint: TimeInterval = 0.3
+    static let ripple: TimeInterval = 0.06
     /// Enough for the small bars, which move for as long as someone talks.
     /// Each frame costs the window server a redraw of the glass around them.
     static let calm = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)

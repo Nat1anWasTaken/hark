@@ -171,6 +171,12 @@ final class MicButton: RoundButton {
     private let hover = CALayer()
     var isListening = false { didSet { if isListening != oldValue { listeningChanged() } } }
 
+    /// Listening, but the speech service hasn't answered yet.
+    var isConnecting = false { didSet { if isConnecting != oldValue { connectingChanged() } } }
+    /// Connecting has taken long enough to show.
+    private(set) var isWaiting = false
+    private var patience: Task<Void, Never>?
+
     /// Recording is over but the last words are still on their way.
     var isSettling = false {
         didSet {
@@ -239,7 +245,89 @@ final class MicButton: RoundButton {
             glyph.animator().alphaValue = isListening ? 0 : 1
         }
         history = history.map { _ in 0 }
+        // Bars that are leaving keep their colour.
+        if isListening { isWaiting = false }
         refresh()
+    }
+
+    private func connectingChanged() {
+        patience?.cancel()
+        patience = nil
+        setAccessibilityValue(isConnecting ? "正在連線" : nil)
+        if isConnecting {
+            patience = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(Motion.patience))
+                guard !Task.isCancelled, let self, self.isConnecting else { return }
+                self.isWaiting = true
+                self.tint()
+                self.startWave()
+            }
+        } else if isWaiting {
+            stopWave()
+            guard isListening else { return }
+            isWaiting = false
+            tint()
+        }
+    }
+
+    private var barColor: NSColor { isWaiting ? .secondaryLabelColor : .controlAccentColor }
+
+    /// Bring the bars to their colour, from the middle outwards.
+    private func tint() {
+        resolved {
+            let color = barColor.cgColor
+            for (i, bar) in bars.enumerated() {
+                let a = CABasicAnimation(keyPath: "backgroundColor")
+                a.fromValue = bar.presentation()?.backgroundColor ?? bar.backgroundColor
+                a.toValue = color
+                a.duration = Motion.tint
+                a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                if !Motion.reduced {
+                    a.beginTime = CACurrentMediaTime() + Double(abs(i - 2)) * Motion.ripple
+                    a.fillMode = .backwards
+                }
+                Self.still { bar.backgroundColor = color }
+                bar.add(a, forKey: "tint")
+            }
+        }
+    }
+
+    /// A soft wave running outwards, as the voice does. It only touches the
+    /// opacity: the heights still follow the voice.
+    private func startWave() {
+        guard !Motion.reduced else { return }
+        for (i, bar) in bars.enumerated() {
+            let a = CABasicAnimation(keyPath: "opacity")
+            a.fromValue = 1
+            a.toValue = 0.3
+            a.duration = Motion.wave
+            a.autoreverses = true
+            a.repeatCount = .infinity
+            a.preferredFrameRateRange = Motion.calm
+            a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            a.beginTime = CACurrentMediaTime() + Double(abs(i - 2)) * Motion.wave / 4
+            bar.add(a, forKey: "wave")
+        }
+    }
+
+    /// Carry on from wherever the wave is to where the bars belong.
+    private func stopWave() {
+        for bar in bars where bar.animation(forKey: "wave") != nil {
+            let a = CABasicAnimation(keyPath: "opacity")
+            a.fromValue = bar.presentation()?.opacity ?? bar.opacity
+            a.toValue = bar.opacity
+            a.duration = isListening ? Motion.tint : Motion.swap
+            a.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            bar.removeAnimation(forKey: "wave")
+            bar.add(a, forKey: "opacity")
+        }
+    }
+
+    private static func still(_ body: () -> Void) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        body()
+        CATransaction.commit()
     }
 
     /// Input level from 0 to 1. The middle bar shows the newest one and it
@@ -266,18 +354,11 @@ final class MicButton: RoundButton {
         }
     }
 
-    private static func still(_ body: () -> Void) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        body()
-        CATransaction.commit()
-    }
-
     override func refresh() {
         resolved {
             hover.backgroundColor = NSColor.labelColor.withAlphaComponent(0.07).cgColor
             hover.opacity = hovering && !isListening ? 1 : 0
-            for bar in bars { bar.backgroundColor = NSColor.controlAccentColor.cgColor }
+            Self.still { for bar in bars { bar.backgroundColor = barColor.cgColor } }
             glyph.contentTintColor = isSettling ? .controlAccentColor : isEnabled ? .secondaryLabelColor : .quaternaryLabelColor
         }
     }
