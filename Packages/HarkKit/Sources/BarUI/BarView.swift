@@ -109,6 +109,12 @@ final class BarView: NSView {
         retarget()
     }
 
+    /// Show a whole reply from before.
+    func restoreReply(_ events: [RunEvent]) {
+        transcript.restore(events)
+        retarget()
+    }
+
     /// Leave a picture of a view behind that fades while the surface closes
     /// over it, so that nothing just vanishes.
     private func fadeOut(_ view: NSView) {

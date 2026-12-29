@@ -234,6 +234,58 @@ private func question(_ id: String) -> PermissionRequest {
     #expect(h.prompts == ["first", "next"])
 }
 
+// MARK: Going on with a conversation
+
+/// Speaking gets the bar ready for a new prompt just as opening it does.
+private func reopen(_ h: Harness) {
+    h.bar.setListening(true)
+    h.bar.setListening(false)
+    h.bar.dictationEnded()
+}
+
+@Test func theReplyStaysWhileTheConversationGoesOn() async {
+    let h = Harness([.emit(.text("hi")), .emit(.finished)])
+    var goesOn = true
+    h.bar.conversation = { ("a", goesOn) }
+    h.bar.type("first")
+    h.bar.submit()
+    await h.wait { !h.bar.isRunning }
+    reopen(h)
+    #expect(h.bar.contents.contains("hi"))
+    h.bar.submit()
+    #expect(h.prompts == ["first"], "the answered prompt is gone")
+    goesOn = false
+    reopen(h)
+    #expect(!h.bar.contents.contains("hi"))
+    goesOn = true
+    reopen(h)
+    #expect(!h.bar.contents.contains("hi"), "that was another conversation")
+}
+
+@Test func eachConversationHasItsOwnReply() async {
+    let h = Harness([.emit(.text("from a")), .emit(.finished)])
+    var id = "a"
+    h.bar.conversation = { (id, true) }
+    h.bar.type("first")
+    h.bar.submit()
+    await h.wait { !h.bar.isRunning }
+    id = "b"
+    reopen(h)
+    #expect(!h.bar.contents.contains("from a"))
+    id = "a"
+    reopen(h)
+    #expect(h.bar.contents.contains("from a"))
+}
+
+@Test func aProfileBeingTriedOutLeavesNoReply() async {
+    let h = Harness()
+    h.bar.conversation = { ("a", true) }
+    h.bar.run("try") { _ in ScriptedSession([.emit(.text("hi")), .emit(.finished)]) }
+    await h.wait { !h.bar.isRunning }
+    reopen(h)
+    #expect(!h.bar.contents.contains("hi"))
+}
+
 // MARK: Lots of output
 
 @Test func muchOutputIsSpreadOverFrames() {

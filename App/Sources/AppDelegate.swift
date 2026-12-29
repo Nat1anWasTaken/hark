@@ -59,10 +59,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let profile = try? self.model.profiles.load(id) else { return self.bar.setCommands([]) }
             self.agents.offer(id, profile, to: self.bar) { [weak self] in self?.profileID == id }
         }
-        bar.placeholder = { [weak self] in
-            guard let self, let profile = try? self.model.profiles.load(self.profileID), self.agents.goesOn(self.profileID, profile) else { return "想做什麼？" }
-            return "繼續對話…"
+        bar.conversation = { [weak self] in
+            guard let self else { return nil }
+            let id = self.profileID
+            let profile = try? self.model.profiles.load(id)
+            return (id, profile.map { self.agents.goesOn(id, $0) } ?? false)
         }
+        bar.placeholder = { [bar] in bar.conversation()?.goesOn == true ? "繼續對話…" : "想做什麼？" }
         bar.onSent = { [model] in model.history.add($0) }
         bar.history = { [model] in model.history.prompts }
         bar.onListen = { [weak self] in self?.dictation.set($0) }

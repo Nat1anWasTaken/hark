@@ -82,6 +82,8 @@ final class TranscriptView: NSView {
     private var isSettled = false
     private var offset = Spring(0, Motion.follow)
     private var follows = true
+    /// A reply from before is there at its end, without scrolling to it.
+    private var jumps = false
     private(set) var contentHeight: CGFloat = 0
     /// Height the visible part is heading for; the bar may still be growing.
     var targetHeight: CGFloat = 0
@@ -127,6 +129,7 @@ final class TranscriptView: NSView {
         isSettled = false
         contentHeight = 0
         follows = true
+        jumps = false
         offset = Spring(0, Motion.follow)
         scroll.contentView.scroll(to: .zero)
         updateMask()
@@ -141,6 +144,15 @@ final class TranscriptView: NSView {
         default: buffer.append(event)
         }
         needsFrames()
+    }
+
+    /// Show a reply that's already over.
+    func restore(_ events: [RunEvent]) {
+        reset()
+        jumps = true
+        events.forEach(add)
+        settle()
+        flush()
     }
 
     /// Nothing more is coming.
@@ -249,7 +261,7 @@ final class TranscriptView: NSView {
         if follows {
             offset.target = max(0, contentHeight - targetHeight)
             if !offset.settled || offset.value != offset.target {
-                if Motion.reduced { offset.snap() } else { offset.step(dt) }
+                if Motion.reduced || jumps { offset.snap() } else { offset.step(dt) }
                 scroll.contentView.scroll(to: NSPoint(x: 0, y: offset.value))
                 scroll.reflectScrolledClipView(scroll.contentView)
                 updateMask()

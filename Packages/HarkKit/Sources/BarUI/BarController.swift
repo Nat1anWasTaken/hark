@@ -14,6 +14,10 @@ public final class BarController: NSObject, NSWindowDelegate {
     public var onWantCommands: () -> Void = {}
     /// What an empty prompt says; asked at every showing and after every run.
     public var placeholder: () -> String = { "想做什麼？" }
+    /// Whose conversation a prompt from the bar belongs to, and whether it
+    /// would go on with an earlier one. The last reply stays for as long as
+    /// it does.
+    public var conversation: () -> (id: String, goesOn: Bool)? = { nil }
     /// Start or stop recording. After stopping, `dictationEnded` must follow
     /// once the last words are in.
     public var onListen: (Bool) -> Void = { _ in }
@@ -47,6 +51,11 @@ public final class BarController: NSObject, NSWindowDelegate {
     private var following: Task<Void, Never>?
     private var questions: [PermissionRequest] = []
     private var sent = ""
+    /// The conversation the reply on show belongs to.
+    private var owner: String?
+    /// The last reply in each conversation, to bring back after the bar was
+    /// used for another one.
+    private var replies: [String: [RunEvent]] = [:]
     /// The last run failed or was stopped, so its prompt is still wanted.
     private var keepsPrompt = false
     private var isStopping = false
@@ -108,7 +117,7 @@ public final class BarController: NSObject, NSWindowDelegate {
     public func toggle() { isShown ? hide() : show() }
 
     public func show() {
-        if phase == .done, !unseen { clearRun() }
+        if !unseen { turnToConversation() }
         unseen = false
         view.prompt.placeholder = placeholder()
         if !isShown {
@@ -191,7 +200,7 @@ public final class BarController: NSObject, NSWindowDelegate {
         }
         recalled = nil
         if !trimmed.isEmpty { onSent(trimmed) }
-        send(onSubmit)
+        send(onSubmit, in: conversation()?.id)
     }
 
     /// Run a prompt in some other way than `onSubmit`, this once.
@@ -201,9 +210,11 @@ public final class BarController: NSObject, NSWindowDelegate {
         send(start)
     }
 
-    private func send(_ start: (String) throws -> any RunSession) {
+    private func send(_ start: (String) throws -> any RunSession, in conversation: String? = nil) {
         guard !trimmed.isEmpty else { return }
         let text = trimmed
+        owner = conversation
+        if let owner { replies[owner] = nil }
         questions = []
         view.showFooter(nil)
         view.resetReply()
@@ -242,6 +253,7 @@ public final class BarController: NSObject, NSWindowDelegate {
         switch event {
         case .text, .rewriteLine, .activity:
             view.transcript.add(event)
+            if let owner { replies[owner, default: []].append(event) }
         case .permission(let request):
             questions.append(request)
             showQuestion()
@@ -295,12 +307,40 @@ public final class BarController: NSObject, NSWindowDelegate {
         view.showFooter(.notice)
     }
 
+    /// Get ready for a new prompt. The last reply stays, or comes back, if
+    /// the prompt would go on from it.
+    private func turnToConversation() {
+        guard phase != .running else { return }
+        let next = conversation()
+        if let next, !next.goesOn { replies[next.id] = nil }
+        let reply = next.flatMap { replies[$0.id] }
+        if phase == .done {
+            if reply != nil, owner == next?.id {
+                putPromptAway()
+                view.showFooter(nil)
+                return refresh()
+            }
+            clearRun()
+        }
+        guard let next, let reply else { return }
+        owner = next.id
+        phase = .done
+        view.restoreReply(reply)
+        refresh()
+    }
+
+    private func putPromptAway() {
+        if !keepsPrompt, trimmed == sent { view.prompt.string = "" }
+        keepsPrompt = false
+        // The same words typed again are a new prompt.
+        sent = ""
+    }
+
     /// Back to a bar without a reply, and without the prompt that led to it.
     /// Anything else in there is something the user still wants.
     private func clearRun() {
-        if !keepsPrompt, trimmed == sent { view.prompt.string = "" }
+        putPromptAway()
         phase = .idle
-        keepsPrompt = false
         view.showFooter(nil)
         view.resetReply()
         refresh()
@@ -367,7 +407,7 @@ public final class BarController: NSObject, NSWindowDelegate {
             // there is and go on after it.
             if dictation == .settling { view.prompt.endDictation() }
             // Speaking after a reply starts a new prompt, as typing does.
-            if phase == .done { clearRun() }
+            turnToConversation()
             if view.footer == .notice { view.showFooter(nil) }
             dictation = .listening
             connecting = false
