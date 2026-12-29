@@ -1,0 +1,68 @@
+import Foundation
+
+/// How to work on a prompt: a piece of shell, and where to run it.
+public struct Profile: Codable, Sendable, Equatable {
+    public enum Transport: String, Codable, Sendable { case acp }
+
+    public var name: String
+    public var cwd: String
+    /// Shell source. The prompt is in `$PROMPT`.
+    public var run: String
+    /// Shell source that opens `$COMMAND`, an executable file. Without it the
+    /// output of `run` is shown in the bar.
+    public var openWith: String?
+    public var shell: String?
+    public var `protocol`: Transport?
+
+    public init(name: String, cwd: String = "~", run: String, openWith: String? = nil, shell: String? = nil, protocol: Transport? = nil) {
+        self.name = name
+        self.cwd = cwd
+        self.run = run
+        self.openWith = openWith
+        self.shell = shell
+        self.protocol = `protocol`
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        cwd = try c.decodeIfPresent(String.self, forKey: .cwd) ?? "~"
+        run = try c.decode(String.self, forKey: .run)
+        openWith = try c.decodeIfPresent(String.self, forKey: .openWith)
+        shell = try c.decodeIfPresent(String.self, forKey: .shell)
+        `protocol` = try c.decodeIfPresent(Transport.self, forKey: .protocol)
+    }
+
+    public static func parse(_ json5: Data) throws -> Profile {
+        let d = JSONDecoder()
+        d.allowsJSON5 = true
+        let p = try d.decode(Profile.self, from: json5)
+        try p.validate()
+        return p
+    }
+
+    var shellPath: String { shell?.trimmingCharacters(in: .whitespaces).nonEmpty ?? "/bin/bash" }
+    var opener: String? { openWith?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty }
+    public var opensElsewhere: Bool { opener != nil }
+
+    /// Whether the settings make sense, without looking at the disk.
+    public func validate() throws(LaunchError) {
+        if name.trimmingCharacters(in: .whitespaces).isEmpty { throw .init("Profile 需要名稱。") }
+        if run.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { throw .init("「\(name)」還沒有要執行的指令。") }
+        if `protocol` == .acp, opensElsewhere { throw .init("「\(name)」使用 ACP 時會直接在 Hark 裡顯示，不能同時設定開啟方式。") }
+        // The script is written in sh syntax, quoting included.
+        guard ["sh", "bash", "zsh", "dash", "ksh"].contains((shellPath as NSString).lastPathComponent), shellPath.hasPrefix("/") else {
+            throw .init("Shell 只支援 bash、zsh 這類與 sh 相容的程式，而且要寫完整路徑。fish 腳本可以在指令裡呼叫。")
+        }
+    }
+}
+
+public struct LaunchError: LocalizedError, Equatable {
+    public var message: String
+    public init(_ message: String) { self.message = message }
+    public var errorDescription: String? { message }
+}
+
+extension String {
+    var nonEmpty: String? { isEmpty ? nil : self }
+}

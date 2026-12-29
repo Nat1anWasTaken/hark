@@ -7,10 +7,11 @@ let package = Package(
     name: "HarkKit",
     platforms: [.macOS(.v26)],
     products: [
-        .library(name: "HarkKit", targets: ["RunCore"]),
+        .library(name: "HarkKit", targets: ["RunCore", "Launch"]),
     ],
     targets: [
         .target(name: "RunCore"),
+        .target(name: "Launch"),
         .testTarget(name: "RunCoreTests", dependencies: ["RunCore"]),
     ]
 )
