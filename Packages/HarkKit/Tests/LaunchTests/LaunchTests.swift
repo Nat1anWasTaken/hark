@@ -78,6 +78,42 @@ func promptArrivesIntact(prompt: String, shell: String) async throws {
     #expect(LoginEnvironment.parse(Data("nothing".utf8)) == nil)
 }
 
+// MARK: Placeholder
+
+private func say(_ source: String?, _ variables: [String: String] = [:], shell: String? = nil, cwd: String = "/", timeout: Duration = .seconds(5)) async -> String? {
+    await PlaceholderScript.run(Profile(name: "t", cwd: cwd, run: "true", shell: shell, placeholder: source), variables: variables, timeout: timeout)
+}
+
+@Test(arguments: ["/bin/bash", "/bin/zsh", "/bin/sh"])
+func placeholderSeesItsVariablesAndFolder(shell: String) async {
+    let title = "it's \"$(x)\" 繁體"
+    #expect(await say("echo \"$HARK_CONVERSATION_TITLE in $PWD\"", ["HARK_CONVERSATION_TITLE": title], shell: shell, cwd: "/usr") == title + " in /usr")
+}
+
+@Test func placeholderIsTheFirstLineWithText() async {
+    #expect(await say("echo; echo '  one  '; echo two") == "one")
+    #expect(await say("echo one; false") == "one", "`[ … ] && echo` at the end isn't a failure")
+    #expect(await say("echo oops >&2; exit 1") == nil)
+    #expect(await say("echo one", cwd: "/no/such") == nil)
+    #expect(await say(" \n") == nil)
+    #expect(await say(nil) == nil)
+    #expect(await say("yes")?.isEmpty == false, "endless output is cut off")
+    #expect(PlaceholderScript.firstLine(Data(String(repeating: "x", count: 999).utf8))?.count == PlaceholderScript.maxLength)
+}
+
+@Test func slowPlaceholdersAreStopped() async throws {
+    let tag = uniqueTag()
+    #expect(await say("echo one; sleep \(tag)", timeout: .milliseconds(500)) == "one")
+    #expect(try await goes(tag, within: 3))
+
+    let other = uniqueTag()
+    let asking = Task { await say("echo one; sleep \(other)", timeout: .seconds(60)) }
+    for _ in 0..<100 where try await !isAlive(other) { try await Task.sleep(for: .milliseconds(100)) }
+    asking.cancel()
+    #expect(await asking.value == nil, "nobody wants it any more")
+    #expect(try await goes(other, within: 3))
+}
+
 // MARK: Output
 
 private func events(_ chunks: String...) -> [RunEvent] {

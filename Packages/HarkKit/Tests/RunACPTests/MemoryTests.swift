@@ -191,6 +191,28 @@ private func methods(_ agent: FakeAgent) throws -> [String] {
     #expect(memory.session(of: "a", p, now: later) == "n59", "the conversation itself goes on")
 }
 
+@Test func theLastConversationIsKnownEvenWhenItIsOver() throws {
+    let url = FileManager.default.temporaryDirectory.appending(path: "hark-\(UUID())/agents.json")
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    let p = Profile(name: "a", run: "x", protocol: .acp, sessionTimeout: 10)
+    let start = Date(timeIntervalSince1970: 1_000_000), later = start + 100_000
+    var memory = AgentMemory(url: url)
+    #expect(memory.last(of: "a", p, now: start) == nil)
+    memory.add(.session("s"), about: "a", p, prompt: "first", now: start)
+    memory.add(.session("t"), about: "a", p, prompt: "second", now: start + 1)
+    let t = AgentMemory.Past(id: "t", title: "second", date: start + 1)
+    #expect(memory.last(of: "a", p, now: start + 2)?.past == t && memory.last(of: "a", p, now: start + 2)?.goesOn == true)
+    #expect(memory.last(of: "a", p, now: later)?.past == t && memory.last(of: "a", p, now: later)?.goesOn == false, "too long ago to go on")
+
+    // The one picked, not the newest.
+    _ = memory.goBack(to: "s", of: "a", p, now: later)
+    #expect(memory.last(of: "a", p, now: later)?.past == AgentMemory.Past(id: "s", title: "first", date: start) && memory.last(of: "a", p, now: later)?.goesOn == true)
+    memory.forgetPast()
+    #expect(memory.last(of: "a", p, now: later)?.past == AgentMemory.Past(id: "s", title: "", date: later) && memory.last(of: "a", p, now: later)?.goesOn == true)
+    memory.forgetSession(of: "a")
+    #expect(memory.last(of: "a", p, now: later) == nil)
+}
+
 @Test func commandsAreKeptForADay() {
     let url = FileManager.default.temporaryDirectory.appending(path: "hark-\(UUID())/agents.json")
     defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }

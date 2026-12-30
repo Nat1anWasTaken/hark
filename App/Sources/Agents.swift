@@ -58,6 +58,21 @@ final class Agents {
     /// Whether a prompt sent now goes on with an earlier conversation.
     func goesOn(_ id: String, _ profile: Profile) -> Bool { memory.session(of: id, profile) != nil }
 
+    /// What a profile's placeholder script is told. Everything is always there,
+    /// empty if there's nothing to say, so scripts may use `set -u`.
+    func variables(_ id: String, _ profile: Profile) -> [String: String] {
+        let last = memory.last(of: id, profile)
+        return [
+            "HARK_PROFILE": id,
+            "HARK_PROFILE_NAME": profile.name,
+            "HARK_RESUMING": last?.goesOn == true ? "1" : "",
+            "HARK_CONVERSATION_ID": last?.past.id ?? "",
+            "HARK_CONVERSATION_TITLE": last?.past.title ?? "",
+            // Seconds since 1970, to compare with `date +%s`.
+            "HARK_CONVERSATION_DATE": last.map { String(Int($0.past.date.timeIntervalSince1970)) } ?? "",
+        ]
+    }
+
     /// A session for the prompt, in the conversation it belongs to.
     /// - Parameter id: nil for a profile that's only being tried out.
     func run(_ profile: Profile, _ id: String?, _ prompt: String) -> (session: any RunSession, abandon: () -> Void) {
