@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.5](https://github.com/Nat1anWasTaken/hark/compare/v0.1.4...v0.1.5) (2026-12-30)
+
+
+### Features
+
+* **acp:** switch between earlier conversations with /resume ([a9b7c93](https://github.com/Nat1anWasTaken/hark/commit/a9b7c930cca76ce85aacbb7d8d42af66421d913e))
+
 ## [0.1.4](https://github.com/Nat1anWasTaken/hark/compare/v0.1.3...v0.1.4) (2026-12-29)
 
 
