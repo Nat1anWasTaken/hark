@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.8](https://github.com/Nat1anWasTaken/hark/compare/v0.1.7...v0.1.8) (2026-12-30)
+
+
+### Features
+
+* **bar:** let the comet race round a beating core ([9557e42](https://github.com/Nat1anWasTaken/hark/commit/9557e426583013281dcdb586450eb8fc093f3c71))
+
+
+### Bug Fixes
+
+* **bar:** shrink at once when a typed line is deleted ([58772ef](https://github.com/Nat1anWasTaken/hark/commit/58772efbb4f3639e2f4a6970cd56bb4a1eff47d9))
+
 ## [0.1.7](https://github.com/Nat1anWasTaken/hark/compare/v0.1.6...v0.1.7) (2026-12-30)
 
 
