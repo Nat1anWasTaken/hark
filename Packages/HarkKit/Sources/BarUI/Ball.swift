@@ -1,8 +1,9 @@
 import AppKit
 
 /// What the bar shrinks into while an agent works: a comet that races round a
-/// beating core, in surges, and never quite stops. When there's something to
-/// say it becomes a small card that says it, and nothing moves any more.
+/// beating core, in surges, and never quite stops. Next to it is one line about
+/// what the agent is doing. When there's something to say it becomes a small
+/// card that says it, and nothing moves any more.
 ///
 /// A run can take an hour. Anything that moves makes the window server draw
 /// the screen again for every frame, so it keeps to a calm frame rate and
@@ -35,22 +36,35 @@ final class Ball: RoundButton {
     /// The pointer came or went.
     var onHover: (Bool) -> Void = { _ in }
     private var wasHovering = false
+    /// The most room the text took since the agent went to work.
+    private var widest: CGFloat = 0
 
     /// On screen, so there's a point in moving.
     var isActive = false { didSet { if isActive != oldValue { move() } } }
 
-    func show(_ state: State, _ text: String? = nil) {
+    /// A step says the most at its beginning and its end, anything else that
+    /// comes in while it works at its end.
+    func show(_ state: State, _ text: String? = nil, isStep: Bool = false) {
         let text = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard state != self.state || text != self.text else { return }
+        // A line that's being written comes in again and again.
+        let isNew = state != self.state || self.text.isEmpty || !text.hasPrefix(self.text)
+        if state != self.state || text.isEmpty { widest = 0 }
         self.state = state
-        if !text.isEmpty, text != self.text { Motion.enter(label) }
+        let works = state == .working
+        if !text.isEmpty, isNew { Motion.enter(label) }
         label.stringValue = text
+        label.textColor = works ? .secondaryLabelColor : .labelColor
+        label.maximumNumberOfLines = works ? 1 : Self.lines
+        label.lineBreakMode = !works ? .byWordWrapping : isStep ? .byTruncatingMiddle : .byTruncatingHead
         label.isHidden = text.isEmpty
         if text.isEmpty {
             size = NSSize(width: Self.diameter, height: Self.diameter)
         } else {
             let fit = label.sizeThatFits(NSSize(width: Self.widestText, height: .greatestFiniteMagnitude))
-            let width = min(Self.widestText, ceil(fit.width)), height = min(ceil(fit.height), Self.tallestText)
+            // While it works it only gets wider, or it would never hold still.
+            let width = max(widest, min(Self.widestText, ceil(fit.width))), height = min(ceil(fit.height), Self.tallestText)
+            if works { widest = width }
             // The first line is level with the icon.
             label.frame = NSRect(x: Self.diameter - 2, y: 14, width: width, height: height)
             size = NSSize(width: Self.diameter + width + 16, height: max(Self.diameter, height + 28))

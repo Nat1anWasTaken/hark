@@ -55,6 +55,10 @@ public final class BarController: NSObject, NSWindowDelegate {
     private var session: (any RunSession)?
     private var following: Task<Void, Never>?
     private var questions: [PermissionRequest] = []
+    /// What the ball says while the agent works.
+    private var work = LatestWork()
+    /// Keeps the ball from saying the next thing too soon.
+    private var glance: Task<Void, Never>?
     private var sent = ""
     /// The conversation the reply on show belongs to.
     private var owner: String?
@@ -173,6 +177,7 @@ public final class BarController: NSObject, NSWindowDelegate {
         if phase == .running, !isStopping {
             isBall = true
             panel.giveUpKeys()
+            if questions.isEmpty { view.ball.show(.working, work.text, isStep: work.isStep) }
             view.setBall(true)
             return
         }
@@ -320,6 +325,7 @@ public final class BarController: NSObject, NSWindowDelegate {
             isSteerable = false
             steers = []
             steering = nil
+            work = LatestWork()
             view.ball.show(.working)
             refresh()
             following = Task { [weak self] in
@@ -349,6 +355,8 @@ public final class BarController: NSObject, NSWindowDelegate {
 
     private func handle(_ event: RunEvent) {
         guard phase == .running else { return }
+        work.add(event)
+        sayWork()
         defer {
             // Hidden, it's asked at the next showing.
             if phase != .running, isShown { onWantPlaceholder() }
@@ -428,6 +436,19 @@ public final class BarController: NSObject, NSWindowDelegate {
             if !isShown, !isBall {
                 onHiddenEvent(.failed(prompt: sent, message: message))
             }
+        }
+    }
+
+    /// Have the ball say what the agent is doing by now.
+    private func sayWork() {
+        guard isBall, phase == .running, questions.isEmpty, glance == nil else { return }
+        let text = work.text
+        guard text != view.ball.text else { return }
+        view.ball.show(.working, text, isStep: work.isStep)
+        glance = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Motion.glance))
+            self?.glance = nil
+            self?.sayWork()
         }
     }
 
@@ -557,7 +578,11 @@ public final class BarController: NSObject, NSWindowDelegate {
     // MARK: Permission
 
     private func showQuestion() {
-        view.ball.show(questions.isEmpty ? .working : .waiting, questions.first.map { [$0.title, $0.detail ?? ""].joined(separator: "\n") })
+        view.ball.show(
+            questions.isEmpty ? .working : .waiting,
+            questions.first.map { [$0.title, $0.detail ?? ""].joined(separator: "\n") } ?? work.text,
+            isStep: work.isStep
+        )
         if let first = questions.first {
             if view.permission.request?.id != first.id || view.footer != .permission {
                 view.permission.show(first)

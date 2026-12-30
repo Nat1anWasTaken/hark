@@ -37,6 +37,9 @@ enum Motion {
     /// Each frame costs the window server a redraw of the glass around them.
     static let calm = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
 
+    /// How long the ball says one thing before the next, so that it can be read.
+    static let glance: TimeInterval = 0.8
+
     /// The comet round the ball speeding up and slowing down once.
     static let surge: TimeInterval = 1.5
     /// How much wider it gets under the pointer.

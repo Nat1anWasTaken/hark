@@ -74,6 +74,14 @@ private let screens = [
     #expect(ball.midX == bar.midX || ball.minX == bar.minX || ball.maxX == bar.maxX)
     #expect(v.ball.isMoving && !v.loop.isRunning)
 
+    v.ball.show(.working, "a step that takes some room")
+    let working = v.surface
+    #expect(working.width > ball.width && working.height == ball.height && v.ball.isMoving)
+    v.ball.show(.working, "short")
+    #expect(v.surface == working, "it holds still")
+    v.ball.show(.working, String(repeating: "word ", count: 200))
+    #expect(v.surface.height == ball.height && bar.minX <= v.surface.minX && v.surface.maxX <= bar.maxX)
+
     v.transcript.add(.text("one\n\ntwo"))
     #expect(!v.transcript.isDrained, "kept for later")
     #expect(v.transcript.lastReply == "one\n\ntwo")

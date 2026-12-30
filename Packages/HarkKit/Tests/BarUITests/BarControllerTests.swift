@@ -372,6 +372,46 @@ private func opened(_ steps: [ScriptedSession.Step]) -> Harness {
     #expect(!h.bar.isShown && !h.bar.isBall)
 }
 
+@Test func theBallSaysWhatTheAgentIsDoing() async {
+    let h = opened([
+        .emit(.activity(.init(id: "1", title: "Read a.swift\nand more", state: .running))),
+        .wait(.milliseconds(300)), .emit(.text("Now **this**")), .wait(.seconds(60)),
+    ])
+    h.bar.submit()
+    h.bar.hide()
+    await h.wait { h.bar.ballText == "Read a.swift" }
+    await h.wait { h.bar.ballText == "Now this" }
+    h.bar.show()
+    h.bar.hide()
+    #expect(h.bar.ballText == "Now this", "there at once")
+    h.bar.stop()
+}
+
+@Test func theLatestWorkIsOneLine() {
+    var w = LatestWork()
+    func step(_ id: String, _ title: String, _ state: Activity.State = .running) -> RunEvent { .activity(.init(id: id, title: title, state: state)) }
+    #expect(w.text.isEmpty)
+    w.add(step("1", "one"))
+    w.add(step("2", "two"))
+    w.add(step("1", "one", .done))
+    #expect(w.text == "two", "an earlier step isn't news")
+    w.add(step("2", "ls **/*.swift **/*.md"))
+    #expect(w.text == "ls **/*.swift **/*.md" && w.isStep, "not markup")
+    w.add(step("2", "two, in full"))
+    w.add(.text("\n"))
+    #expect(w.text == "two, in full", "nothing written yet")
+    w.add(.text("- **first**\n"))
+    w.add(step("2", "two, in full", .done))
+    #expect(w.text == "• first" && !w.isStep)
+    w.add(.text("```\n"))
+    #expect(w.text == "• first", "a fence says nothing")
+    w.add(.text("10%"))
+    w.add(.rewriteLine("20%"))
+    #expect(w.text == "20%")
+    w.add(.text(String(repeating: "x", count: 100_000) + "end"))
+    #expect(w.text.hasSuffix("end") && w.text.count <= 500)
+}
+
 @Test func theBallSaysErrorsAndQuestions() async {
     let failing = opened([.wait(.milliseconds(20)), .emit(.failed("no"))])
     failing.bar.submit()
