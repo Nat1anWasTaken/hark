@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.7](https://github.com/Nat1anWasTaken/hark/compare/v0.1.6...v0.1.7) (2026-12-30)
+
+
+### Features
+
+* **acp:** tell an agent something while it works ([bccc4ef](https://github.com/Nat1anWasTaken/hark/commit/bccc4ef029982714d16ca44a1088b6c8f76b0ce0))
+
+
+### Bug Fixes
+
+* **bar:** fade in all of a reply that arrives at once ([329f8b6](https://github.com/Nat1anWasTaken/hark/commit/329f8b6686e4ae667b4495657918319e1310e116))
+
 ## [0.1.6](https://github.com/Nat1anWasTaken/hark/compare/v0.1.5...v0.1.6) (2026-12-30)
 
 
