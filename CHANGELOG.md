@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.6](https://github.com/Nat1anWasTaken/hark/compare/v0.1.5...v0.1.6) (2026-12-30)
+
+
+### Features
+
+* **profiles:** let a script say what an empty prompt says ([#11](https://github.com/Nat1anWasTaken/hark/issues/11)) ([0d7a36c](https://github.com/Nat1anWasTaken/hark/commit/0d7a36c50f9c7201ea2772af38e6d2b4bc624179))
+
 ## [0.1.5](https://github.com/Nat1anWasTaken/hark/compare/v0.1.4...v0.1.5) (2026-12-30)
 
 
