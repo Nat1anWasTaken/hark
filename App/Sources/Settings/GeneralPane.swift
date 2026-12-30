@@ -65,7 +65,7 @@ struct GeneralPane: View {
                 }
                 if let historyProblem { Text(historyProblem).foregroundStyle(.red) }
             } footer: {
-                Text("在輸入框按 ↑ 和 ↓ 可以找回送出過的內容。")
+                Text("在輸入框按 ↑ 和 ↓ 可以找回送出過的內容。清除歷史紀錄也會清空 /resume 的對話清單。")
             }
             Section {
                 LabeledContent("設定檔") {
@@ -92,6 +92,7 @@ struct GeneralPane: View {
     private func clearHistory() {
         do {
             try model.history.clear()
+            model.onHistoryCleared()
             historyProblem = nil
         } catch {
             historyProblem = "無法清除歷史紀錄：\(error.localizedDescription)"

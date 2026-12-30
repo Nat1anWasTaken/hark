@@ -36,10 +36,35 @@ struct CommandToken: Equatable {
     }
 }
 
+/// What's typed after a command's name, while the caret is in it.
+struct CommandArgument: Equatable {
+    var name: String
+    var query: String
+
+    init?(in text: String, caret: NSRange) {
+        // The caret has to be past the name, and past the space after it.
+        let slash = (text as NSString).range(of: "/")
+        guard caret.length == 0, slash.location != NSNotFound,
+              let token = CommandToken(in: text, caret: NSRange(location: NSMaxRange(slash), length: 0)),
+              !token.name.isEmpty, caret.location > NSMaxRange(token.range) else { return nil }
+        name = token.name
+        query = (text as NSString).substring(from: NSMaxRange(token.range)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
 struct CommandMatch: Equatable {
     var command: Command
     /// Which characters of the name were typed.
     var typed: IndexSet = []
+    /// It's not a command but a choice for one: the name is only its id.
+    var isChoice = false
+
+    /// The choices with every word in them, in the order given.
+    static func find(_ query: String, in choices: [Command.Choice]) -> [CommandMatch] {
+        let words = query.split(whereSeparator: \.isWhitespace)
+        return choices.filter { c in words.allSatisfy { c.title.localizedCaseInsensitiveContains($0) } }
+            .map { CommandMatch(command: Command(name: $0.id, description: $0.title, origin: $0.detail), isChoice: true) }
+    }
 
     /// The commands that fit, best first and otherwise in the order given.
     /// Descriptions only count when no name fits: they say all sorts of things.

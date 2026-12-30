@@ -8,6 +8,8 @@ final class CommandCompletion {
     /// A command is being typed, so `commands` had better be up to date.
     var onWant: () -> Void = {}
     var onSubmit: () -> Void = {}
+    /// One of a command's choices was picked: the command's name, and its id.
+    var onChoose: (String, String) -> Void = { _, _ in }
     /// The menu needs another height.
     var onChange: () -> Void = {}
     /// Whether the prompt is being written at all right now.
@@ -30,6 +32,7 @@ final class CommandCompletion {
     private let menu: CommandMenu
     private var seen: Seen?
     private var token: CommandToken?
+    private var argument: CommandArgument?
     /// Closed with Esc. Typing on leaves it closed; deleting brings it back.
     private var isDismissed = false
 
@@ -47,6 +50,7 @@ final class CommandCompletion {
     /// Other commands may apply from here on.
     func ask() {
         token = nil
+        argument = nil
         seen = nil
         update()
     }
@@ -57,26 +61,35 @@ final class CommandCompletion {
         guard now != seen else { return }
         if let seen, now.text.utf16.count < seen.text.utf16.count { isDismissed = false }
         seen = now
-        let old = token
+        let old = token, oldArgument = argument
         token = now.isAllowed && now.isTyped ? CommandToken(in: now.text, caret: now.selection) : nil
+        argument = now.isAllowed && now.isTyped && token == nil ? CommandArgument(in: now.text, caret: now.selection) : nil
+        // Closing the commands says nothing about what one of them offers.
+        if argument != nil, oldArgument == nil { isDismissed = false }
         if !now.text.contains("/") { isDismissed = false }
-        if token != nil, old == nil {
+        if token != nil || argument != nil, old == nil, oldArgument == nil {
             onWant()
             // It had newer ones, and has been here again because of them.
             if seen != now { return }
         }
-        guard let token, !isDismissed else { return close() }
-        let matches = CommandMatch.find(token.query, in: commands)
+        guard !isDismissed else { return close() }
+        let matches = matches
         guard !matches.isEmpty else { return close() }
         if !menu.isOpen || matches != menu.matches {
             // The best match is wanted for something else typed, but a list
             // that merely got newer shouldn't move the choice.
-            let chosen = menu.isOpen && old?.query == token.query ? menu.matches[menu.selected].command.name : nil
+            let chosen = menu.isOpen && old?.query == token?.query && oldArgument == argument ? menu.matches[menu.selected].command.name : nil
             menu.show(matches, selecting: matches.firstIndex { $0.command.name == chosen } ?? 0)
             onChange()
             announce()
         }
         showGhost()
+    }
+
+    private var matches: [CommandMatch] {
+        if let token { return CommandMatch.find(token.query, in: commands) }
+        guard let argument, let choices = commands.first(where: { $0.name == argument.name })?.choices else { return [] }
+        return CommandMatch.find(argument.query, in: choices)
     }
 
     private func close() {
@@ -105,7 +118,7 @@ final class CommandCompletion {
                 prompt.replace(prompt.selection, with: rest)
                 return true
             }
-            guard key == #selector(NSResponder.insertTab(_:)) || key == #selector(NSResponder.complete(_:)), token != nil else { return false }
+            guard key == #selector(NSResponder.insertTab(_:)) || key == #selector(NSResponder.complete(_:)), !matches.isEmpty else { return false }
             isDismissed = false
             seen = nil
             update()
@@ -121,14 +134,14 @@ final class CommandCompletion {
         case #selector(NSResponder.scrollPageDown(_:)), #selector(NSResponder.pageDown(_:)):
             move(by: 5, wrapping: false)
         case #selector(NSResponder.insertTab(_:)):
-            if !isRepeat { complete() }
+            if !isRepeat { argument == nil ? complete() : run() }
         case #selector(NSResponder.insertNewline(_:)):
             if NSApplication.shared.currentEvent?.modifierFlags.contains(.shift) == true { return false }
             if !isRepeat { run() }
         case _ where Self.forward.contains(key):
             // Only where the caret can't go any further. Held down, it would
             // get there and take whatever happens to be selected.
-            guard prompt.isAtEnd, !isRepeat else { return false }
+            guard token != nil, prompt.isAtEnd, !isRepeat else { return false }
             complete()
         case #selector(NSResponder.cancelOperation(_:)), #selector(NSResponder.complete(_:)):
             isDismissed = true
@@ -166,8 +179,12 @@ final class CommandCompletion {
 
     /// Send it, unless there's more to say first.
     private func run() {
-        guard let token, menu.isOpen else { return }
+        guard menu.isOpen else { return }
         let command = menu.matches[menu.selected].command
+        if let argument { return onChoose(argument.name, command.name) }
+        guard let token else { return }
+        // What to pick from comes up once it's completed.
+        if command.choices?.isEmpty == false { return complete() }
         if token.name != command.name {
             complete()
             guard command.hint == nil else { return }
@@ -203,7 +220,7 @@ final class CommandCompletion {
     /// The rest of the last prompt that began like this one. A single letter
     /// begins too many of them to be worth a guess.
     private var remembered: String? {
-        guard isAllowed(), prompt.isTyped, !prompt.isComposing, prompt.isAtEnd, token == nil, hint == nil else { return nil }
+        guard isAllowed(), prompt.isTyped, !prompt.isComposing, prompt.isAtEnd, token == nil, !menu.isOpen, hint == nil else { return nil }
         let typed = prompt.string
         guard typed.count > 1, typed.last?.isNewline == false else { return nil }
         // Asked after every key, so nothing here may count characters.
@@ -213,9 +230,9 @@ final class CommandCompletion {
     /// The keyboard stays in the prompt, so VoiceOver has to be told.
     private func announce() {
         guard menu.isOpen, NSWorkspace.shared.isVoiceOverEnabled, let window = prompt.window else { return }
-        let command = menu.matches[menu.selected].command
+        let match = menu.matches[menu.selected], command = match.command
         NSAccessibility.post(element: window, notification: .announcementRequested, userInfo: [
-            .announcement: "\(command.name)，\(command.description)", .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+            .announcement: match.isChoice ? "\(command.description)，\(command.origin ?? "")" : "\(command.name)，\(command.description)", .priority: NSAccessibilityPriorityLevel.medium.rawValue,
         ])
     }
 }

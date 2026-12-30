@@ -59,6 +59,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let profile = try? self.model.profiles.load(id) else { return self.bar.setCommands([]) }
             self.agents.offer(id, profile, to: self.bar) { [weak self] in self?.profileID == id }
         }
+        bar.onChoose = { [weak self] _, choice in
+            guard let self, let profile = try? self.model.profiles.load(self.profileID) else { return [] }
+            return self.agents.goBack(to: choice, self.profileID, profile)
+        }
+        model.onHistoryCleared = { [agents] in agents.forgetPast() }
         bar.conversation = { [weak self] in
             guard let self else { return nil }
             let id = self.profileID

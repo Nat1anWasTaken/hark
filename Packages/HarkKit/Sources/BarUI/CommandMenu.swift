@@ -326,7 +326,7 @@ private final class CommandRow: NSView {
             let typed = match.typed.isEmpty || match.typed.contains(i)
             name.append(NSAttributedString(string: String(c), attributes: Self.style(Self.font, typed ? .labelColor : .secondaryLabelColor)))
         }
-        draw(name, x: Self.inset, width: nameWidth + 1)
+        if !match.isChoice { draw(name, x: Self.inset, width: nameWidth + 1) }
 
         var right = bounds.width - Self.inset
         // Says that Hark does this itself, and stays out of the way otherwise.
@@ -336,8 +336,9 @@ private final class CommandRow: NSView {
             draw(label, x: right - width, width: width + 1)
             right -= width + 14
         }
-        let x = Self.inset + nameWidth + 16
-        draw(NSAttributedString(string: command.description, attributes: Self.style(.systemFont(ofSize: 13), .secondaryLabelColor)), x: x, width: right - x)
+        let x = match.isChoice ? Self.inset : Self.inset + nameWidth + 16
+        let style = match.isChoice ? Self.style(Self.font, .labelColor) : Self.style(.systemFont(ofSize: 13), .secondaryLabelColor)
+        draw(NSAttributedString(string: command.description, attributes: style), x: x, width: right - x)
     }
 
     private func draw(_ s: NSAttributedString, x: CGFloat, width: CGFloat) {
@@ -355,7 +356,7 @@ private final class CommandRow: NSView {
         [.font: font, .foregroundColor: color, .paragraphStyle: paragraph]
     }
 
-    override func accessibilityLabel() -> String? { "/" + match.command.name }
-    override func accessibilityHelp() -> String? { match.command.description }
+    override func accessibilityLabel() -> String? { match.isChoice ? match.command.description : "/" + match.command.name }
+    override func accessibilityHelp() -> String? { match.isChoice ? match.command.origin : match.command.description }
     override func accessibilityPerformPress() -> Bool { onPress(match.command.name); return true }
 }

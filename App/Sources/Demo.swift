@@ -23,6 +23,8 @@ final class Demo {
             return ScriptedSession(Self.script(for: prompt))
         }
         bar.onWantCommands = { bar.setCommands(Self.commands) }
+        bar.onChoose = { _, _ in [.text("執行 `Scripts/test.sh` 就可以了。")] }
+        bar.conversation = { ("demo", true) }
         bar.onListen = { [weak self] on in if on { self?.dictate() } else { bar.dictationEnded() } }
         bar.onFrame = { [weak self] dt, expected in
             guard let self, dt < 0.5 else { return }
@@ -148,6 +150,11 @@ final class Demo {
     private static let commands: [Command] = [
         .init(name: "new", description: "開始新對話，後面可以直接接第一句話", origin: "Hark"),
         .init(name: "clear", description: "開始新對話，後面可以直接接第一句話", origin: "Hark"),
+        .init(name: "resume", description: "回到之前的對話", hint: "搜尋對話", origin: "Hark", choices: [
+            .init(id: "1", title: "這個 repo 的測試怎麼跑？", detail: "5 分鐘前"),
+            .init(id: "2", title: "Find out why the release workflow fails on Intel and suggest the smallest fix that keeps both architectures", detail: "3 小時前"),
+            .init(id: "3", title: "幫我寫一封信給場地方", detail: "2 天前"),
+        ]),
         .init(name: "compact", description: "Manually compact the session context", hint: "optional custom instructions"),
         .init(name: "session", description: "Show session stats (messages, tokens, cost, session file)"),
         .init(name: "review", description: "review changes [commit|branch|pr], defaults to uncommitted", hint: "commit"),
@@ -172,6 +179,8 @@ final class Demo {
         bar.type("fast"); bar.submit(); await pause(1); report("reply")
         bar.type("/"); await pause(0.6); await shot("c6-reply")
         bar.press(#selector(NSResponder.cancelOperation(_:))); await pause(0.6); await shot("c7-closed")
+        bar.type("/resume "); await pause(0.6); await shot("c8-resume")
+        bar.press(#selector(NSResponder.insertNewline(_:))); await pause(0.6); await shot("c9-resumed")
         let before = frames.count
         await pause(2)
         print("frames while idle: \(frames.count - before)")

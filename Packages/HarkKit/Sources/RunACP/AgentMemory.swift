@@ -7,10 +7,25 @@ import RunCore
 public struct AgentMemory: Sendable {
     /// How long a list of commands is used without asking again.
     static let freshness: TimeInterval = 24 * 60 * 60
+    /// Sessions to go back to, for each profile.
+    static let maxPast = 50
+
+    /// A session to go back to.
+    public struct Past: Codable, Sendable, Equatable {
+        public var id: String
+        /// The prompt it began with, on one line.
+        public var title: String
+        public var date: Date
+    }
 
     private struct Entry: Codable {
         struct Commands: Codable { var list: [Command]; var date: Date }
-        struct Session: Codable { var id: String; var date: Date }
+        struct Session: Codable {
+            var id: String
+            var date: Date
+            /// It was picked from the past ones, and nothing was sent since.
+            var isPicked: Bool?
+        }
 
         // A profile that runs something else, or elsewhere, has another agent.
         var run: String
@@ -18,12 +33,16 @@ public struct AgentMemory: Sendable {
         var shell: String?
         var commands: Commands?
         var session: Session?
+        /// Newest first.
+        var past: [Past]?
 
         init(_ profile: Profile) { (run, cwd, shell) = (profile.run, profile.cwd, profile.shell) }
         func isAbout(_ p: Profile) -> Bool { run == p.run && cwd == p.cwd && shell == p.shell }
     }
 
     private var entries: [String: Entry]
+    /// The last reply in each session. Only the prompts are ever saved.
+    private var replies: [String: String] = [:]
     private let url: URL
 
     public static var url: URL { .applicationSupportDirectory.appending(path: "Hark/agents.json") }
@@ -61,15 +80,58 @@ public struct AgentMemory: Sendable {
         save()
     }
 
+    // MARK: Past sessions
+
+    /// Those that can be gone back to, newest first, without the one a prompt
+    /// would go on with anyway.
+    public func past(of id: String, _ profile: Profile, now: Date = .now) -> [Past] {
+        guard profile.sessionTimeout ?? 0 > 0 else { return [] }
+        let current = session(of: id, profile, now: now)
+        return (entry(id, profile)?.past ?? []).filter { $0.id != current }
+    }
+
+    /// Go on with that session from now, however old it is.
+    /// - Returns: the session and its last reply, if that's still known.
+    public mutating func goBack(to session: String, of id: String, _ profile: Profile, now: Date = .now) -> (past: Past, reply: String?)? {
+        guard let past = past(of: id, profile, now: now).first(where: { $0.id == session }) else { return nil }
+        entries[id]?.session = .init(id: session, date: now, isPicked: true)
+        save()
+        return (past, replies[session])
+    }
+
+    /// Whether the session to go on with was picked, so that no other will do.
+    public func isPicked(_ id: String, _ profile: Profile) -> Bool { entry(id, profile)?.session?.isPicked ?? false }
+
+    /// Their titles are prompts, so they go when those do.
+    public mutating func forgetPast() {
+        for id in entries.keys { entries[id]?.past = nil }
+        replies = [:]
+        save()
+    }
+
     // MARK: Taking note
 
-    public mutating func add(_ note: AgentNote, about id: String, _ profile: Profile, now: Date = .now) {
+    /// - Parameter prompt: what was sent; a new session is known by it.
+    public mutating func add(_ note: AgentNote, about id: String, _ profile: Profile, prompt: String = "", now: Date = .now) {
         var entry = entry(id, profile) ?? Entry(profile)
         switch note {
         case .commands(let list): entry.commands = .init(list: list, date: now)
         case .session(let session):
             guard profile.sessionTimeout ?? 0 > 0 else { return }
             entry.session = .init(id: session, date: now)
+            let title = String(prompt.prefix(600).split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(200))
+            var past = entry.past ?? []
+            let known = past.firstIndex { $0.id == session }.map { past.remove(at: $0) }
+            if known != nil || !title.isEmpty { past.insert(Past(id: session, title: known?.title ?? title, date: now), at: 0) }
+            past.dropFirst(Self.maxPast).forEach { replies[$0.id] = nil }
+            entry.past = Array(past.prefix(Self.maxPast))
+        case .reply(let text, let session):
+            if entry.past?.contains(where: { $0.id == session }) == true { replies[session] = text.isEmpty ? nil : text }
+            return
+        case .lost(let session):
+            // It stays among the past ones: the reason may be a passing one.
+            guard entry.session?.id == session else { return }
+            entry.session = nil
         }
         entries[id] = entry
         save()

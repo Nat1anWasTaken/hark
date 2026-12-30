@@ -21,6 +21,38 @@ final class Agents {
         Command(name: $0, description: "開始新對話，後面可以直接接第一句話", origin: "Hark")
     }
 
+    /// Also Hark's own, in place of the agent's: only Hark knows which
+    /// sessions were its.
+    private func resume(_ id: String, _ profile: Profile) -> Command {
+        let time = RelativeDateTimeFormatter()
+        time.locale = Locale(identifier: "zh_Hant_TW")
+        let choices = memory.past(of: id, profile).map {
+            Command.Choice(id: $0.id, title: $0.title, detail: time.localizedString(for: min($0.date, .now), relativeTo: .now))
+        }
+        return Command(name: "resume", description: "回到之前的對話", hint: choices.isEmpty ? nil : "搜尋對話", origin: "Hark", choices: choices)
+    }
+
+    /// Go on with an earlier conversation.
+    /// - Returns: what to show of it.
+    func goBack(to session: String, _ id: String, _ profile: Profile) -> [RunEvent] {
+        guard let (past, reply) = memory.goBack(to: session, of: id, profile) else { return [.text("找不到這個對話。")] }
+        return [.text(reply ?? "已回到「\(past.title)」。")]
+    }
+
+    /// The history was cleared.
+    func forgetPast() { memory.forgetPast() }
+
+    /// What comes after the command, if the prompt is that command.
+    private static func rest(of prompt: String, after name: String) -> String? {
+        guard prompt.hasPrefix("/" + name) else { return nil }
+        let rest = prompt.dropFirst(name.count + 1)
+        return rest.first?.isWhitespace ?? true ? rest.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+    }
+
+    private static func say(_ text: String) -> (session: any RunSession, abandon: () -> Void) {
+        (ScriptedSession([.emit(.text(text)), .emit(.finished)]), {})
+    }
+
     private static func keepsSessions(_ profile: Profile) -> Bool { profile.protocol == .acp && profile.sessionTimeout ?? 0 > 0 }
 
     /// Whether a prompt sent now goes on with an earlier conversation.
@@ -34,13 +66,20 @@ final class Agents {
             return (session, session.abandon)
         }
         var prompt = prompt
-        if Self.keepsSessions(profile), let command = Self.startOver.first(where: { prompt == "/" + $0.name || prompt.hasPrefix("/" + $0.name + " ") || prompt.hasPrefix("/" + $0.name + "\n") }) {
-            memory.forgetSession(of: id)
-            prompt = prompt.dropFirst(command.name.count + 1).trimmingCharacters(in: .whitespacesAndNewlines)
-            if prompt.isEmpty { return (ScriptedSession([.emit(.text("已開始新對話。")), .emit(.finished)]), {}) }
+        if Self.keepsSessions(profile) {
+            if let rest = Self.startOver.lazy.compactMap({ Self.rest(of: prompt, after: $0.name) }).first {
+                memory.forgetSession(of: id)
+                if rest.isEmpty { return Self.say("已開始新對話。") }
+                prompt = rest
+            } else if Self.rest(of: prompt, after: "resume") != nil {
+                // Picking one doesn't get here, only sending it as it is.
+                return Self.say(memory.past(of: id, profile).isEmpty ? "沒有其他對話可以回去。" : "請輸入 /resume 和空格，再從清單中選擇對話。")
+            }
         }
-        let session = ACPSession(profile, prompt: prompt, resuming: memory.session(of: id, profile), clientVersion: Self.version) { [weak self] note in
-            Task { @MainActor in self?.memory.add(note, about: id, profile) }
+        let session = ACPSession(
+            profile, prompt: prompt, resuming: memory.session(of: id, profile), insisting: memory.isPicked(id, profile), clientVersion: Self.version
+        ) { [weak self, prompt] note in
+            Task { @MainActor in self?.memory.add(note, about: id, profile, prompt: prompt) }
         }
         return (session, session.abandon)
     }
@@ -75,7 +114,7 @@ final class Agents {
         guard profile.protocol == .acp else { return [] }
         let theirs = memory.commands(of: id, profile) ?? []
         guard Self.keepsSessions(profile) else { return theirs }
-        let ours = Self.startOver
+        let ours = Self.startOver + [resume(id, profile)]
         return ours + theirs.filter { c in !ours.contains { $0.name == c.name } }
     }
 

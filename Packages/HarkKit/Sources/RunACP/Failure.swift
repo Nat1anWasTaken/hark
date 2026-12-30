@@ -30,6 +30,12 @@ enum Failure {
         return error.message.isEmpty ? "Agent 回報錯誤，代碼 \(error.code)。" : error.message
     }
 
+    static let cannotReopen = "這個 agent 不支援回到之前的對話。再送出一次會開始新對話。"
+
+    static func reopening(_ error: RPCError) -> String {
+        "無法回到這個對話，再送出一次會開始新對話。\n\(self.error(error))"
+    }
+
     static func death(_ status: Int32, _ errors: String) -> String {
         // The last lines usually say what went wrong. The bar shows eight.
         let lines = errors.replacing(#/\x1B\[[0-9;?]*[ -\/]*[@-~]/#, with: "")

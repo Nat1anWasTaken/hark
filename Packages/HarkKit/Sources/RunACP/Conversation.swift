@@ -5,6 +5,10 @@ import RunCore
 public enum AgentNote: Sendable, Equatable {
     /// The prompt goes to this session, or its turn there is over.
     case session(String)
+    /// All that was said in answer to the prompt.
+    case reply(String, in: String)
+    /// The session that was asked for couldn't be opened.
+    case lost(String)
     case commands([Command])
 }
 
@@ -31,6 +35,8 @@ struct Conversation {
     private let prompt: String?
     /// An earlier session to go on with, if the agent still has it.
     private let earlier: String?
+    /// Whether to fail without the earlier session instead of starting over.
+    private let insists: Bool
     private let clientVersion: String
 
     private var peer = RPCPeer<Call>()
@@ -47,11 +53,13 @@ struct Conversation {
     private var asked = 0
     private var lastMessage: String?
     private var shown = 0
+    private var reply = ""
 
-    init(directory: String, prompt: String?, resuming earlier: String? = nil, clientVersion: String) {
+    init(directory: String, prompt: String?, resuming earlier: String? = nil, insisting: Bool = false, clientVersion: String) {
         self.directory = directory
         self.prompt = prompt
         self.earlier = earlier
+        insists = insisting
         self.clientVersion = clientVersion
     }
 
@@ -114,14 +122,17 @@ struct Conversation {
     private mutating func answered(_ call: Call, _ result: Result<RPCBody, RPCError>) -> [Effect] {
         do {
             // Sessions get deleted, and then there's only starting over.
-            if call == .reopen, case .failure = result { return newSession() }
+            if call == .reopen, case .failure(let error) = result {
+                return insists ? lost(Failure.reopening(error)) : newSession()
+            }
             let body = try result.get()
             switch call {
             case .initialize:
                 let agent = try body.decode(Initialize.Result.self)
                 guard agent.protocolVersion == Initialize.version else { return end(.failed(Failure.version(agent.protocolVersion))) }
                 canDelete = agent.canDelete
-                guard let earlier, let method = agent.reopen else { return newSession() }
+                guard let earlier else { return newSession() }
+                guard let method = agent.reopen else { return insists ? lost(Failure.cannotReopen) : newSession() }
                 return [.send(peer.request(.reopen, method, ReopenSession(sessionId: earlier, cwd: directory)))]
             case .newSession:
                 return opened(try body.decode(NewSession.Result.self).sessionId)
@@ -129,7 +140,7 @@ struct Conversation {
                 return earlier.map { opened($0) } ?? newSession()
             case .prompt:
                 let reason = try body.decode(Prompt.Result.self).stopReason
-                return (session.map { [.note(.session($0))] } ?? []) + end(Failure.stop(reason).map { .failed($0) } ?? .finished)
+                return (session.map { [.note(.session($0)), .note(.reply(reply, in: $0))] } ?? []) + end(Failure.stop(reason).map { .failed($0) } ?? .finished)
             case .delete:
                 return end(.finished)
             }
@@ -138,6 +149,11 @@ struct Conversation {
         } catch {
             return end(.failed(Failure.unreadable))
         }
+    }
+
+    /// Whoever picked a conversation shouldn't end up in another one unawares.
+    private mutating func lost(_ message: String) -> [Effect] {
+        (earlier.map { [.note(.lost($0))] } ?? []) + end(.failed(message))
     }
 
     private mutating func newSession() -> [Effect] {
@@ -238,6 +254,7 @@ struct Conversation {
         if shown > Self.limit {
             text = Self.cut(text, to: text.utf8.count - (shown - Self.limit)) + "\n\n（輸出太長，後面的內容沒有顯示。）"
         }
+        reply += text
         return [.emit(.text(text))]
     }
 

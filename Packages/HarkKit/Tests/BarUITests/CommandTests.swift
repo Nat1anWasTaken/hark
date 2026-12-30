@@ -218,3 +218,54 @@ func completing(key: Selector) throws {
     for _ in 0..<300 { t.press(down) }
     #expect(t.chosen == "c300" && rows() < 14)
 }
+
+private let resume = Command(name: "resume", hint: "search", origin: "Hark", choices: [
+    .init(id: "1", title: "Fix the tests", detail: "now"), .init(id: "2", title: "寫一封信"), .init(id: "3", title: "Fix the build"),
+])
+
+@Test(arguments: [enter, tab]) func choicesComeAfterTheCommand(key: Selector) throws {
+    let t = try Typist([resume, Command(name: "review")])
+    var picked: [String] = []
+    t.bar.onChoose = { picked += [$0, $1]; return [.text("last reply")] }
+    t.bar.conversation = { ("a", !picked.isEmpty) }
+    t.type("/res")
+    t.press(enter)
+    #expect(t.prompt.string == "/resume " && t.shown == ["1", "2", "3"] && t.prompt.ghost == "search")
+    t.type("build fix")
+    #expect(t.shown == ["3"])
+    t.press(right)
+    #expect(picked == [], "only moving")
+    t.press(back, back, back, back, back, back, back, back, back)
+    t.press(down, key)
+    #expect(picked == ["resume", "2"] && t.sent == [])
+    #expect(t.prompt.string == "" && t.shown == [] && !t.bar.isRunning)
+    #expect(t.bar.contents.contains("last reply"))
+}
+
+@Test func choicesCanBeClosedOrMissing() throws {
+    let t = try Typist([resume])
+    t.type("/resume")
+    t.press(enter)
+    #expect(t.sent == [] && t.shown.count == 3, "typed out, there's still something to pick")
+    t.press(escape)
+    #expect(t.shown == [])
+    t.press(tab)
+    #expect(t.shown.count == 3)
+    t.type("zzz")
+    #expect(t.shown == [])
+    t.press(enter)
+    #expect(t.sent == ["/resume zzz"])
+
+    let v = try Typist([resume])
+    v.type("/r")
+    v.press(escape)
+    v.type("esume")
+    #expect(v.shown == [])
+    v.type(" ")
+    #expect(v.shown.count == 3, "closing the commands doesn't close these")
+
+    let u = try Typist([Command(name: "resume", choices: [])])
+    u.type("/res")
+    u.press(enter)
+    #expect(u.sent == ["/resume"])
+}

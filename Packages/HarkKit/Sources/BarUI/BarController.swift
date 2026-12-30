@@ -12,6 +12,9 @@ public final class BarController: NSObject, NSWindowDelegate {
     /// A command is being typed. Answer with `setCommands`, right away or
     /// whenever there is something newer.
     public var onWantCommands: () -> Void = {}
+    /// One of a command's choices was picked: the command's name, and the
+    /// choice's id. What's returned is shown as the conversation's last reply.
+    public var onChoose: (String, String) -> [RunEvent] = { _, _ in [] }
     /// What an empty prompt says; asked at every showing and after every run.
     public var placeholder: () -> String = { "想做什麼？" }
     /// Whose conversation a prompt from the bar belongs to, and whether it
@@ -100,6 +103,7 @@ public final class BarController: NSObject, NSWindowDelegate {
         view.prompt.onSelect = { [weak self] in self?.completion.update() }
         completion.onWant = { [weak self] in self?.onWantCommands() }
         completion.onSubmit = { [weak self] in self?.submit() }
+        completion.onChoose = { [weak self] in self?.choose($0, $1) }
         completion.onChange = { [weak self] in self?.view.retarget() }
         completion.history = { [weak self] in self?.history() ?? [] }
         completion.isAllowed = { [weak self] in self.map { $0.phase != .running && $0.dictation == .off } ?? false }
@@ -428,6 +432,18 @@ public final class BarController: NSObject, NSWindowDelegate {
 
     /// The commands of whoever gets the prompt.
     public func setCommands(_ commands: [Command]) { completion.commands = commands }
+
+    /// Nothing runs for it, so the bar is ready for a prompt right away.
+    private func choose(_ command: String, _ choice: String) {
+        guard phase != .running, dictation == .off else { return }
+        let reply = onChoose(command, choice)
+        recalled = nil
+        view.prompt.string = ""
+        clearRun()
+        if let id = conversation()?.id { replies[id] = reply.isEmpty ? nil : reply }
+        turnToConversation()
+        view.prompt.placeholder = placeholder()
+    }
 
     // MARK: Permission
 

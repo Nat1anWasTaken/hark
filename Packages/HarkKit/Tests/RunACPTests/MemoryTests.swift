@@ -36,7 +36,7 @@ private func methods(_ agent: FakeAgent) throws -> [String] {
         let notes = Notes()
         #expect(await play(agent.session(resuming: "s1", notes.add)) == [.text("new"), .finished])
         #expect(try methods(agent) == ["initialize", "session/load", "session/prompt"])
-        #expect(notes.list == [.session("s1"), .session("s1")], "once it's sent and once it's answered")
+        #expect(notes.list == [.session("s1"), .session("s1"), .reply("new", in: "s1")], "once it's sent and once it's answered")
     }
 
     @Test func resumingIsPreferred() async throws {
@@ -58,6 +58,24 @@ private func methods(_ agent: FakeAgent) throws -> [String] {
         #expect(await play(agent.session(resuming: "gone", notes.add)) == [.text("fresh"), .finished])
         #expect(try methods(agent) == ["initialize", "session/load", "session/new", "session/prompt"])
         #expect(notes.list.first == .session("s1"))
+    }
+
+    @Test func aPickedSessionIsNotReplaced() async throws {
+        let agent = try FakeAgent(handshake("{\"loadSession\": True}", """
+        send(id=recv()["id"], error={"code": -32602, "message": "Unknown session"}); recv()
+        """), handshake: false)
+        defer { agent.delete() }
+        let notes = Notes()
+        let events = await play(agent.session(resuming: "gone", insisting: true, notes.add))
+        guard case .failed(let message)? = events.last else { Issue.record("it went on"); return }
+        #expect(events.count == 1 && message.contains("Unknown session"))
+        #expect(try methods(agent) == ["initialize", "session/load"])
+        #expect(notes.list == [.lost("gone")])
+
+        let unable = try FakeAgent(handshake("{}", "recv()"), handshake: false)
+        defer { unable.delete() }
+        #expect(await play(unable.session(resuming: "old", insisting: true)) == [.failed(Failure.cannotReopen)])
+        #expect(try methods(unable) == ["initialize"])
     }
 
     @Test(arguments: ["{}", "{\"loadSession\": \"yes\", \"sessionCapabilities\": 3}", "{\"sessionCapabilities\": {\"resume\": None}}", "None"])
@@ -101,7 +119,7 @@ private func methods(_ agent: FakeAgent) throws -> [String] {
         defer { agent.delete() }
         let notes = Notes()
         #expect(await play(agent.session("hi", notes.add)) == [.text("hi"), .finished])
-        #expect(notes.list == [.session("s1"), .commands(Self.expected), .session("s1")])
+        #expect(notes.list == [.session("s1"), .commands(Self.expected), .session("s1"), .reply("hi", in: "s1")])
     }
 }
 
@@ -132,6 +150,45 @@ private func methods(_ agent: FakeAgent) throws -> [String] {
     always.sessionTimeout = 0
     memory.add(.session("t"), about: "a", always, now: start)
     #expect(memory.session(of: "a", p, now: start) == nil)
+}
+
+@Test func pastSessionsCanBeGoneBackTo() throws {
+    let url = FileManager.default.temporaryDirectory.appending(path: "hark-\(UUID())/agents.json")
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    let p = Profile(name: "a", run: "x", protocol: .acp, sessionTimeout: 10)
+    let start = Date(timeIntervalSince1970: 1_000_000), later = start + 100_000
+    var memory = AgentMemory(url: url)
+    memory.add(.session("s"), about: "a", p, prompt: "first\n  thing", now: start)
+    memory.add(.reply("done", in: "s"), about: "a", p, now: start)
+    #expect(memory.past(of: "a", p, now: start) == [], "it's the one going on")
+    memory.add(.session("s"), about: "a", p, prompt: "more", now: start + 1)
+    memory.add(.session("t"), about: "a", p, prompt: "second", now: start + 2)
+    #expect(memory.past(of: "a", p, now: start + 3) == [.init(id: "s", title: "first thing", date: start + 1)])
+    #expect(memory.past(of: "a", p, now: later).map(\.id) == ["t", "s"])
+    #expect(memory.past(of: "b", p, now: later) == [])
+
+    #expect(memory.goBack(to: "x", of: "a", p, now: later) == nil)
+    #expect(memory.goBack(to: "s", of: "a", p, now: later)?.reply == "done")
+    #expect(memory.session(of: "a", p, now: later) == "s" && memory.isPicked("a", p))
+    #expect(memory.past(of: "a", p, now: later).map(\.id) == ["t"])
+
+    var restarted = AgentMemory(url: url)
+    #expect(restarted.session(of: "a", p, now: later) == "s" && restarted.isPicked("a", p))
+    #expect(try !String(contentsOf: url, encoding: .utf8).contains("done"), "replies aren't saved")
+    restarted.add(.lost("s"), about: "a", p, now: later)
+    #expect(restarted.session(of: "a", p, now: later) == nil && restarted.past(of: "a", p, now: later).count == 2)
+
+    memory.add(.session("s"), about: "a", p, prompt: "again", now: later)
+    #expect(!memory.isPicked("a", p))
+    for i in 0..<60 { memory.add(.session("n\(i)"), about: "a", p, prompt: "p", now: later) }
+    #expect(memory.past(of: "a", p, now: later + 10_000).count == AgentMemory.maxPast)
+
+    var never = p
+    never.sessionTimeout = 0
+    #expect(memory.past(of: "a", never, now: later) == [])
+    memory.forgetPast()
+    #expect(AgentMemory(url: url).past(of: "a", p, now: later + 10_000) == [])
+    #expect(memory.session(of: "a", p, now: later) == "n59", "the conversation itself goes on")
 }
 
 @Test func commandsAreKeptForADay() {

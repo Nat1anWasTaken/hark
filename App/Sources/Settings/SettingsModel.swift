@@ -18,6 +18,9 @@ final class SettingsModel {
     /// Run a prompt with a profile that may not be saved yet.
     @ObservationIgnored var tryOut: (Profile) -> Void = { _ in }
 
+    /// Whatever else was made from the prompts has to go too.
+    @ObservationIgnored var onHistoryCleared: () -> Void = {}
+
     /// Set when the file on disk must not be written over.
     @ObservationIgnored private let blocked: String?
 

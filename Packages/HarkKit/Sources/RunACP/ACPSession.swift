@@ -26,15 +26,16 @@ public final class ACPSession: RunSession {
 
     /// - Parameter earlier: a session to go on with. A new one takes its
     ///   place if the agent no longer has it.
+    /// - Parameter insisting: fail instead if the agent no longer has it.
     /// - Parameter onNote: called in order, on any thread.
     public init(
-        _ profile: Profile, prompt: String?, resuming earlier: String? = nil, environment: LoginEnvironment = .shared,
+        _ profile: Profile, prompt: String?, resuming earlier: String? = nil, insisting: Bool = false, environment: LoginEnvironment = .shared,
         clientVersion: String = "0.1.0", onNote: @escaping @Sendable (AgentNote) -> Void = { _ in }
     ) {
         self.onNote = onNote
         (events, out) = AsyncStream.makeStream()
         let directory = URL(filePath: (profile.cwd as NSString).expandingTildeInPath).absoluteURL.path
-        state = Mutex(State(conversation: Conversation(directory: directory, prompt: prompt, resuming: earlier, clientVersion: clientVersion)))
+        state = Mutex(State(conversation: Conversation(directory: directory, prompt: prompt, resuming: earlier, insisting: insisting, clientVersion: clientVersion)))
         Task { await run(profile, prompt, environment) }
     }
 
