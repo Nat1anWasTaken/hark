@@ -154,6 +154,19 @@ private struct ProfileEditor: View {
                         : "用 bash 執行。prompt 在 \"$PROMPT\"，記得保留雙引號。")
                 }
                 Section {
+                    TextEditor(text: Binding { draft.placeholder ?? "" } set: { draft.placeholder = $0.isEmpty ? nil : $0 })
+                        .font(.body.monospaced())
+                        .frame(minHeight: 60)
+                        .autocorrectionDisabled()
+                } header: {
+                    Text("輸入框提示")
+                } footer: {
+                    Text("每次打開 Hark 都會執行，輸出的第一行會顯示在空白的輸入框裡。沒有輸出就顯示預設文字。可以使用 $HARK_PROFILE、$HARK_PROFILE_NAME"
+                        + (place == .acp && draft.sessionTimeout ?? 0 > 0
+                            ? "、$HARK_RESUMING（會沿用對話時是 1，否則是空的），以及上一個對話的 $HARK_CONVERSATION_ID、$HARK_CONVERSATION_TITLE、$HARK_CONVERSATION_DATE（Unix 時間）。"
+                            : "。"))
+                }
+                Section {
                     TextField("Shell", text: Binding { draft.shell ?? "" } set: { draft.shell = $0.isEmpty ? nil : $0 }, prompt: Text("/bin/bash"))
                 }
             }

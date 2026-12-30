@@ -80,6 +80,16 @@ public struct AgentMemory: Sendable {
         save()
     }
 
+    /// The latest conversation, and whether a prompt would go on with it.
+    /// Its title is empty if that was forgotten.
+    public func last(of id: String, _ profile: Profile, now: Date = .now) -> (past: Past, goesOn: Bool)? {
+        guard let current = session(of: id, profile, now: now), let entry = entry(id, profile) else {
+            return past(of: id, profile, now: now).first.map { ($0, false) }
+        }
+        let known = entry.past?.first { $0.id == current }
+        return (known ?? Past(id: current, title: "", date: entry.session?.date ?? now), true)
+    }
+
     // MARK: Past sessions
 
     /// Those that can be gone back to, newest first, without the one a prompt

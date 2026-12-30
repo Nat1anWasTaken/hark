@@ -21,6 +21,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var profileID: String { profile ?? model.settings.defaultProfile }
     /// A press that may yet turn into a hold.
     private var closing: DispatchWorkItem?
+    /// Finding out what an empty prompt says.
+    private var placeholding: [Task<Void, Never>] = []
     #if DEMO
     private var demo: Demo?
     #endif
@@ -70,7 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let profile = try? self.model.profiles.load(id)
             return (id, profile.map { self.agents.goesOn(id, $0) } ?? false)
         }
-        bar.placeholder = { [bar] in bar.conversation()?.goesOn == true ? "繼續對話…" : "想做什麼？" }
+        bar.onWantPlaceholder = { [weak self] in self?.offerPlaceholder() }
         bar.onSent = { [model] in model.history.add($0) }
         bar.history = { [model] in model.history.prompts }
         bar.onListen = { [weak self] in self?.dictation.set($0) }
@@ -104,6 +106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// told to stop before they are.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         agents.abandon()
+        placeholding.forEach { $0.cancel() }
         guard let running else { return .terminateNow }
         // Even when it's over: something may still have a moment left to stop.
         guard bar.isRunning else { running.abandon(); return .terminateNow }
@@ -133,6 +136,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let session = StdoutSession(profile, prompt: prompt)
         running = (session, session.abandon)
         return session
+    }
+
+    /// What an empty prompt says, from the profile's script if it has one.
+    private func offerPlaceholder() {
+        // An answer for an earlier showing would be out of date.
+        placeholding.forEach { $0.cancel() }
+        placeholding = []
+        let id = profileID
+        let profile = try? model.profiles.load(id)
+        let usual = profile.map { agents.goesOn(id, $0) } == true ? "繼續對話…" : "想做什麼？"
+        guard let profile, profile.hasPlaceholder else { return bar.setPlaceholder(usual) }
+        // Most scripts answer at once; showing the usual text first would
+        // only make it flicker.
+        bar.setPlaceholder("")
+        let waiting = Task { [bar] in
+            try? await Task.sleep(for: .milliseconds(300))
+            if !Task.isCancelled { bar.setPlaceholder(usual) }
+        }
+        let variables = agents.variables(id, profile)
+        let asking = Task { [bar] in
+            let text = await PlaceholderScript.run(profile, variables: variables)
+            guard !Task.isCancelled else { return }
+            waiting.cancel()
+            bar.setPlaceholder(text ?? usual)
+        }
+        placeholding = [waiting, asking]
     }
 
     private func use(_ shortcut: Shortcut, _ phase: ShortcutCenter.Phase) {

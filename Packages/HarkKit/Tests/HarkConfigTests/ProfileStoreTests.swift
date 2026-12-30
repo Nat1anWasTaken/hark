@@ -55,7 +55,7 @@ private func check(_ run: String) async throws {
 @Test func savesAndNames() throws {
     let s = temporary()
     defer { try? FileManager.default.removeItem(at: s.folder) }
-    let p = Profile(name: "My Agent!", cwd: "~/x", run: "a 'b' \"$PROMPT\"\nc", openWith: "o \"$COMMAND\"")
+    let p = Profile(name: "My Agent!", cwd: "~/x", run: "a 'b' \"$PROMPT\"\nc", openWith: "o \"$COMMAND\"", placeholder: "echo \"$HARK_PROFILE_NAME\"")
     #expect(s.newID(for: p.name) == "my-agent")
     try s.save(p, as: "my-agent")
     #expect(try s.load("my-agent") == p)

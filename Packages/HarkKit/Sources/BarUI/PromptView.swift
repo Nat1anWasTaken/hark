@@ -96,7 +96,11 @@ final class PromptView: NSView, NSTextViewDelegate {
     /// Shown while there's no text.
     var placeholder: String {
         get { text.placeholder }
-        set { text.placeholder = newValue; text.setAccessibilityLabel(newValue) }
+        set {
+            text.placeholder = newValue
+            // Empty only until it's known; the field still needs a name.
+            if !newValue.isEmpty { text.setAccessibilityLabel(newValue) }
+        }
     }
 
     var isEditable: Bool {
@@ -298,6 +302,13 @@ final class PromptView: NSView, NSTextViewDelegate {
     static func attributes(_ color: NSColor) -> [NSAttributedString.Key: Any] {
         [.font: font, .foregroundColor: color, .paragraphStyle: paragraph, .baselineOffset: 1.5]
     }
+
+    /// For text drawn beside what's typed: cut short instead of wrapped.
+    static func oneLine(_ color: NSColor) -> [NSAttributedString.Key: Any] {
+        let p = paragraph.mutableCopy() as! NSMutableParagraphStyle
+        p.lineBreakMode = .byTruncatingTail
+        return attributes(color).merging([.paragraphStyle: p]) { $1 }
+    }
 }
 
 private final class PromptTextView: NSTextView {
@@ -321,7 +332,7 @@ private final class PromptTextView: NSTextView {
         guard string.isEmpty, !hasMarkedText() else { return }
         (placeholder as NSString).draw(
             in: NSRect(origin: textContainerOrigin, size: bounds.size),
-            withAttributes: PromptView.attributes(.placeholderTextColor)
+            withAttributes: PromptView.oneLine(.placeholderTextColor)
         )
     }
 
@@ -330,17 +341,13 @@ private final class PromptTextView: NSTextView {
         let last = lm.numberOfGlyphs - 1
         let x = lm.boundingRect(forGlyphRange: NSRange(location: last, length: 1), in: tc).maxX
         let line = lm.lineFragmentRect(forGlyphAt: last, effectiveRange: nil)
-        var attributes = PromptView.attributes(.tertiaryLabelColor)
-        let p = (attributes[.paragraphStyle] as! NSParagraphStyle).mutableCopy() as! NSMutableParagraphStyle
-        p.lineBreakMode = .byTruncatingTail
-        attributes[.paragraphStyle] = p
         let origin = textContainerOrigin
         // There's only room for one line; say so if there are more.
         let first = ghost.prefix { !$0.isNewline }
         let shown = first.count < ghost.count ? first + "…" : first
         (String(shown) as NSString).draw(
             in: NSRect(x: origin.x + x, y: origin.y + line.minY, width: max(0, bounds.width - x), height: line.height),
-            withAttributes: attributes
+            withAttributes: PromptView.oneLine(.tertiaryLabelColor)
         )
     }
 

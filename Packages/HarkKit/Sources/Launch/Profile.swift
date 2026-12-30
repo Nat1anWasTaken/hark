@@ -16,10 +16,14 @@ public struct Profile: Codable, Sendable, Equatable {
     /// Minutes since the last message for which a new one goes on with the
     /// same session. Without it, or at 0, every prompt starts a new one. ACP only.
     public var sessionTimeout: Int?
+    /// Shell source that prints what an empty prompt says, run whenever the
+    /// bar opens. It's told about the profile and its last conversation in
+    /// `$HARK_…`. Without it, or if it prints nothing, Hark says the usual.
+    public var placeholder: String?
     /// What a new ACP profile starts with.
     public static let defaultSessionTimeout = 60
 
-    public init(name: String, cwd: String = "~", run: String, openWith: String? = nil, shell: String? = nil, protocol: Transport? = nil, sessionTimeout: Int? = nil) {
+    public init(name: String, cwd: String = "~", run: String, openWith: String? = nil, shell: String? = nil, protocol: Transport? = nil, sessionTimeout: Int? = nil, placeholder: String? = nil) {
         self.name = name
         self.cwd = cwd
         self.run = run
@@ -27,6 +31,7 @@ public struct Profile: Codable, Sendable, Equatable {
         self.shell = shell
         self.protocol = `protocol`
         self.sessionTimeout = sessionTimeout
+        self.placeholder = placeholder
     }
 
     public init(from decoder: any Decoder) throws {
@@ -38,6 +43,7 @@ public struct Profile: Codable, Sendable, Equatable {
         shell = try c.decodeIfPresent(String.self, forKey: .shell)
         `protocol` = try c.decodeIfPresent(Transport.self, forKey: .protocol)
         sessionTimeout = try c.decodeIfPresent(Int.self, forKey: .sessionTimeout)
+        placeholder = try c.decodeIfPresent(String.self, forKey: .placeholder)
     }
 
     public static func parse(_ json5: Data) throws -> Profile {
@@ -50,6 +56,8 @@ public struct Profile: Codable, Sendable, Equatable {
 
     var shellPath: String { shell?.trimmingCharacters(in: .whitespaces).nonEmpty ?? "/bin/bash" }
     var opener: String? { openWith?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty }
+    var placeholderSource: String? { placeholder?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty }
+    public var hasPlaceholder: Bool { placeholderSource != nil }
     public var opensElsewhere: Bool { opener != nil }
 
     /// Whether the settings make sense, without looking at the disk.

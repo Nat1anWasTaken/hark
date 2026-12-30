@@ -336,6 +336,26 @@ private func opened(_ steps: [ScriptedSession.Step]) -> Harness {
     #expect(!h.bar.isBall, "it was told to stop")
 }
 
+@Test func thePlaceholderIsAskedForAtEveryOpening() async {
+    let h = opened([.wait(.milliseconds(30)), .emit(.text("hi")), .emit(.finished)])
+    var asked = 0
+    h.bar.onWantPlaceholder = { asked += 1 }
+    h.bar.hide()
+    #expect(asked == 0)
+    h.bar.show()
+    #expect(asked == 1)
+    h.bar.submit()
+    h.bar.hide()
+    h.bar.show()
+    #expect(asked == 2, "out of the ball")
+    await h.wait { !h.bar.isRunning }
+    #expect(asked == 3, "the next prompt may go on with this one")
+    h.bar.submit()
+    h.bar.hide()
+    await h.wait { !h.bar.isRunning }
+    #expect(asked == 3, "nobody sees it")
+}
+
 @Test func theBallSaysTheLastReplyButStaysClosed() async {
     let step = Activity(id: "1", title: "look", state: .done)
     let h = opened([.wait(.milliseconds(30)), .emit(.text("Let me look.")), .emit(.activity(step)), .emit(.text("## All **good**\n\n```\nok\n```")), .emit(.finished)])

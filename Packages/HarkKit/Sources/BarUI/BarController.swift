@@ -15,8 +15,10 @@ public final class BarController: NSObject, NSWindowDelegate {
     /// One of a command's choices was picked: the command's name, and the
     /// choice's id. What's returned is shown as the conversation's last reply.
     public var onChoose: (String, String) -> [RunEvent] = { _, _ in [] }
-    /// What an empty prompt says; asked at every showing and after every run.
-    public var placeholder: () -> String = { "想做什麼？" }
+    /// The bar was opened, or what a prompt goes on with changed while it is.
+    /// Say what an empty prompt says with `setPlaceholder`, right away or
+    /// whenever it's known.
+    public var onWantPlaceholder: () -> Void = {}
     /// Whose conversation a prompt from the bar belongs to, and whether it
     /// would go on with an earlier one. The last reply stays for as long as
     /// it does.
@@ -130,7 +132,7 @@ public final class BarController: NSObject, NSWindowDelegate {
         if !unseen { turnToConversation() }
         unseen = false
         panel.takesKeys = true
-        view.prompt.placeholder = placeholder()
+        onWantPlaceholder()
         if isBall {
             completion.ask()
             grow()
@@ -294,6 +296,10 @@ public final class BarController: NSObject, NSWindowDelegate {
 
     private func handle(_ event: RunEvent) {
         guard phase == .running else { return }
+        defer {
+            // Hidden, it's asked at the next showing.
+            if phase != .running, isShown { onWantPlaceholder() }
+        }
         switch event {
         case .text, .rewriteLine, .activity:
             view.transcript.add(event)
@@ -352,7 +358,6 @@ public final class BarController: NSObject, NSWindowDelegate {
         questions = []
         view.transcript.settle()
         view.showFooter(nil)
-        view.prompt.placeholder = placeholder()
         refresh()
     }
 
@@ -402,6 +407,9 @@ public final class BarController: NSObject, NSWindowDelegate {
         refresh()
     }
 
+    /// What an empty prompt says.
+    public func setPlaceholder(_ text: String) { view.prompt.placeholder = text }
+
     // MARK: History
 
     /// Put an older or newer prompt in place of this one. Past the newest is
@@ -442,7 +450,7 @@ public final class BarController: NSObject, NSWindowDelegate {
         clearRun()
         if let id = conversation()?.id { replies[id] = reply.isEmpty ? nil : reply }
         turnToConversation()
-        view.prompt.placeholder = placeholder()
+        onWantPlaceholder()
     }
 
     // MARK: Permission
