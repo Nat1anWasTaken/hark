@@ -109,3 +109,36 @@ private nonisolated let presses: [Press] = [
     typist.text.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
     #expect(heights.last == PromptView.lineHeight)
 }
+
+/// Only a bar that's on screen animates, so this one is, but out of sight.
+@MainActor @Test func typedLinesComeAndGoAtOnce() throws {
+    let view = BarView(frame: NSRect(x: 0, y: 0, width: BarView.width + 2 * BarView.margin, height: 680))
+    view.growsUp = true
+    let panel = BarPanel(size: view.frame.size)
+    panel.contentView = view
+    panel.alphaValue = 0
+    panel.orderFrontRegardless()
+    defer { panel.orderOut(nil) }
+    try #require(panel.isVisible)
+    let scroll = try #require(view.prompt.subviews.first as? NSScrollView)
+    let text = try #require(scroll.documentView as? NSTextView)
+    let line = PromptView.lineHeight
+
+    view.prompt.type("a")
+    view.snap()
+    let bar = view.surface
+    text.insertText("\n", replacementRange: text.selectedRange())
+    #expect(view.prompt.frame.height == 2 * line)
+    #expect(view.surface.height == bar.height + line)
+    text.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+    #expect(view.prompt.string == "a")
+    #expect(view.prompt.frame.height == line)
+    #expect(view.surface == bar)
+
+    // What isn't typed still moves there.
+    guard !Motion.reduced else { return }
+    view.prompt.type("a\nb")
+    view.snap()
+    view.prompt.string = ""
+    #expect(view.prompt.frame.height == 2 * line)
+}

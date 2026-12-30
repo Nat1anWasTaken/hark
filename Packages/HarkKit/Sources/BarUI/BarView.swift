@@ -161,8 +161,9 @@ final class BarView: NSView {
     private func promptChanged() {
         let height = prompt.fittingHeight(width: promptWidth)
         // A line begun by typing is there at once: growing towards it would
-        // scroll the lines above away and back again.
-        let isBehind = (prompt.isTyped || prompt.isComposing) && !prompt.isDictating && height > promptHeight.value
+        // scroll the lines above away and back again. One that's deleted is
+        // gone at once too, or the text would still slide under the next keys.
+        let isBehind = (prompt.isTyped || prompt.isComposing) && !prompt.isDictating && height != promptHeight.value
         guard isBehind || height != promptHeight.target else { return }
         retarget()
         guard isBehind else { return }
