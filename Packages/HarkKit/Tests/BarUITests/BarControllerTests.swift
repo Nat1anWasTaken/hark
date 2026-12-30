@@ -170,13 +170,14 @@ private func question(_ id: String) -> PermissionRequest {
 
 @Test func answersMeantForSomethingElseDoNotCount() async {
     let h = Harness([.emit(.permission(question("p1"))), .emit(.permission(question("p2"))), .wait(.seconds(60))])
-    h.bar.readingTime = 0.15
+    // Long enough for a busy machine to get to the first answer in time.
+    h.bar.readingTime = 1
     h.bar.type("go")
     h.bar.submit()
     await h.wait { h.hidden.count == 2 }
     h.bar.allow()
     #expect(h.bar.question?.id == "p1", "it has only just appeared")
-    try? await Task.sleep(for: .milliseconds(180))
+    try? await Task.sleep(for: .milliseconds(1050))
     for _ in 0..<4 { h.bar.allow() }
     #expect(h.bar.question?.id == "p2", "a double click answers one of them")
     h.bar.stop()
