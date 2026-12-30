@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.9](https://github.com/Nat1anWasTaken/hark/compare/v0.1.8...v0.1.9) (2026-12-30)
+
+
+### Features
+
+* **bar:** say what the agent is doing next to the comet ([1adfd2a](https://github.com/Nat1anWasTaken/hark/commit/1adfd2a66a46b115be38d20379aa3afc1d6c46b1))
+
+
+### Bug Fixes
+
+* **bar:** keep the copy button from covering the others ([3254a30](https://github.com/Nat1anWasTaken/hark/commit/3254a301ea20da927170985cfba9cf6824935c7f))
+
 ## [0.1.8](https://github.com/Nat1anWasTaken/hark/compare/v0.1.7...v0.1.8) (2026-12-30)
 
 
