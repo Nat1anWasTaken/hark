@@ -37,9 +37,8 @@ enum Motion {
     /// Each frame costs the window server a redraw of the glass around them.
     static let calm = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
 
-    /// The comet's way round the ball, and how often it sets out.
-    static let turn: TimeInterval = 1.4
-    static let turnEvery: TimeInterval = 2.8
+    /// The comet round the ball speeding up and slowing down once.
+    static let surge: TimeInterval = 1.5
     /// How much wider it gets under the pointer.
     static let swell: CGFloat = 6
 

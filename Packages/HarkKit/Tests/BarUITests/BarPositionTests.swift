@@ -88,3 +88,12 @@ private let screens = [
     #expect(v.transcript.isDrained && v.surface.height > bar.height && v.surface.width == bar.width)
     #expect(!v.ball.isMoving)
 }
+
+@Test func theCometRepeatsWithoutAJump() {
+    let path = CometPath.samples
+    #expect(path[0].turns == 0)
+    #expect(abs(path.last!.turns - path.last!.turns.rounded()) < 1e-9, "it ends where it began")
+    #expect(abs(path[0].tail - path.last!.tail) < 1e-9 && abs(path[0].rush - path.last!.rush) < 1e-9)
+    #expect(zip(path, path.dropFirst()).allSatisfy { $0.turns < $1.turns }, "it never stops")
+    #expect(path.allSatisfy { $0.tail > 0 && $0.tail < 1 })
+}
