@@ -302,7 +302,7 @@ final class TranscriptView: NSView {
     /// Advance animations. Returns whether anything still moves.
     func tick(_ dt: CGFloat) -> Bool {
         var moving = !buffer.isEmpty
-        for case .text(let t) in blocks.suffix(3) where t.tick(TimeInterval(dt)) { moving = true }
+        for case .text(let t) in blocks where t.tick(TimeInterval(dt)) { moving = true }
         if follows {
             offset.target = max(0, contentHeight - targetHeight)
             if !offset.settled || offset.value != offset.target {
