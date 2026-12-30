@@ -36,6 +36,10 @@ enum Failure {
         "無法回到這個對話，再送出一次會開始新對話。\n\(self.error(error))"
     }
 
+    static func steering(_ error: RPCError?) -> String {
+        (["Agent 沒有收下這句話。"] + (error.map { [self.error($0)] } ?? [])).joined(separator: "\n")
+    }
+
     static func death(_ status: Int32, _ errors: String) -> String {
         // The last lines usually say what went wrong. The bar shows eight.
         let lines = errors.replacing(#/\x1B\[[0-9;?]*[ -\/]*[@-~]/#, with: "")

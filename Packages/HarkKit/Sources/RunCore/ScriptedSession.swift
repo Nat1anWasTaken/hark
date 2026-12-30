@@ -13,7 +13,10 @@ public actor ScriptedSession: RunSession {
     private var pending: [PermissionRequest.ID: CheckedContinuation<Void, Never>] = [:]
     public private(set) var answers: [PermissionRequest.ID: PermissionOption.ID] = [:]
 
-    public init(_ steps: [Step]) {
+    private let takesSteers: Bool
+
+    public init(_ steps: [Step], takesSteers: Bool = true) {
+        self.takesSteers = takesSteers
         (events, continuation) = AsyncStream.makeStream()
         Task { await self.start(steps) }
     }
@@ -43,6 +46,10 @@ public actor ScriptedSession: RunSession {
         guard let waiting = pending.removeValue(forKey: request) else { return }
         answers[request] = option
         waiting.resume()
+    }
+
+    public func steer(_ text: String) {
+        continuation.yield(takesSteers ? .steered(text) : .steerRefused(text, "refused"))
     }
 
     public func cancel() {

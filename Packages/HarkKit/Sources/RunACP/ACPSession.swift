@@ -86,6 +86,8 @@ public final class ACPSession: RunSession {
         step { $0.respond(to: request, with: option) }
     }
 
+    public func steer(_ text: String) async { step { $0.steer(text) } }
+
     public func cancel() async {
         step { $0.cancel() }
         Task {

@@ -28,7 +28,7 @@ struct Conversation {
     /// Steps shown. More than anyone reads, few enough to stay quick.
     static let maxSteps = 500
 
-    private enum Call { case initialize, newSession, reopen, prompt, delete }
+    private enum Call: Equatable { case initialize, newSession, reopen, prompt, steer(String), delete }
     private struct Question { var id: PermissionRequest.ID; var rpc: RPCID; var options: [PermissionOption] }
 
     private let directory: String
@@ -42,6 +42,19 @@ struct Conversation {
     private var peer = RPCPeer<Call>()
     private var session: String?
     private var canDelete = false
+    private var canSteer = false
+    /// A prompt was sent and its turn isn't over.
+    private var isPrompting = false
+    /// Steers the agent hasn't answered.
+    private var steering = 0
+    /// Steers the agent had no turn for, to be the next prompt.
+    private var held: [String] = []
+    /// Those said after them, which it wasn't even asked to take.
+    private var later: [String] = []
+    /// Steers the agent took while it was in the middle of a message. They
+    /// are shown after it, not inside of it.
+    private var taken: [String] = []
+    private var isMidMessage = false
     private var listed = false
     private var cancelled = false
     private(set) var ended = false
@@ -90,11 +103,24 @@ struct Conversation {
         return [.send(peer.answer(questions.remove(at: i).rpc, AskPermission.Answer.selected(option)))]
     }
 
+    mutating func steer(_ text: String) -> [Effect] {
+        guard !ended, !cancelled else { return [] }
+        guard canSteer, let session else { return [.emit(.steerRefused(text, Failure.steering(nil)))] }
+        // Not past those that are waiting already.
+        guard isPrompting, held.isEmpty else {
+            later.append(text)
+            return []
+        }
+        steering += 1
+        return [.send(peer.request(.steer(text), Steer.method, Steer(sessionId: session, prompt: [.init(text: text)])))]
+    }
+
     mutating func cancel() -> [Effect] {
         guard !ended, !cancelled else { return [] }
         cancelled = true
         // Nothing was asked of the agent yet, so there's nothing to wait for.
-        guard let session else { return end(.finished) }
+        // Or it's done, and only had a steer left to answer.
+        guard let session, prompt == nil || isPrompting else { return end(.finished) }
         defer { questions = [] }
         return [.send(peer.notification("session/cancel", Cancel(sessionId: session)))] + questions.flatMap(withdraw)
     }
@@ -114,7 +140,7 @@ struct Conversation {
     /// Whatever goes wrong after stopping isn't worth telling.
     private mutating func end(_ event: RunEvent) -> [Effect] {
         ended = true
-        return [.end(cancelled ? .finished : event)]
+        return showTaken() + [.end(cancelled ? .finished : event)]
     }
 
     // MARK: Answers
@@ -125,12 +151,15 @@ struct Conversation {
             if call == .reopen, case .failure(let error) = result {
                 return insists ? lost(Failure.reopening(error)) : newSession()
             }
+            // Nor is a steer that failed a reason to stop the work.
+            if case .steer(let text) = call { return steered(text, result) }
             let body = try result.get()
             switch call {
             case .initialize:
                 let agent = try body.decode(Initialize.Result.self)
                 guard agent.protocolVersion == Initialize.version else { return end(.failed(Failure.version(agent.protocolVersion))) }
                 canDelete = agent.canDelete
+                canSteer = agent.canSteer
                 guard let earlier else { return newSession() }
                 guard let method = agent.reopen else { return insists ? lost(Failure.cannotReopen) : newSession() }
                 return [.send(peer.request(.reopen, method, ReopenSession(sessionId: earlier, cwd: directory)))]
@@ -140,7 +169,12 @@ struct Conversation {
                 return earlier.map { opened($0) } ?? newSession()
             case .prompt:
                 let reason = try body.decode(Prompt.Result.self).stopReason
-                return (session.map { [.note(.session($0)), .note(.reply(reply, in: $0))] } ?? []) + end(Failure.stop(reason).map { .failed($0) } ?? .finished)
+                isPrompting = false
+                isMidMessage = false
+                let notes: [Effect] = session.map { [.note(.session($0)), .note(.reply(reply, in: $0))] } ?? []
+                return notes + (Failure.stop(reason).map { end(.failed($0)) } ?? goOn())
+            case .steer:
+                return []
             case .delete:
                 return end(.finished)
             }
@@ -149,6 +183,45 @@ struct Conversation {
         } catch {
             return end(.failed(Failure.unreadable))
         }
+    }
+
+    private mutating func steered(_ text: String, _ result: Result<RPCBody, RPCError>) -> [Effect] {
+        steering -= 1
+        var effects: [Effect] = []
+        do {
+            switch try result.get().decode(Steer.Result.self).outcome {
+            case "injected":
+                taken.append(text)
+                if !isMidMessage { effects = showTaken() }
+            case "promptRequired":
+                held.append(text)
+            default:
+                effects = [.emit(.steerRefused(text, Failure.steering(nil)))]
+            }
+        } catch {
+            effects = [.emit(.steerRefused(text, Failure.steering(error as? RPCError)))]
+        }
+        return effects + goOn()
+    }
+
+    private mutating func showTaken() -> [Effect] {
+        defer { taken = [] }
+        return taken.map { .emit(.steered($0)) }
+    }
+
+    /// The run is over once the turn is and every steer has found its place.
+    /// Those the turn had no room for get one of their own.
+    private mutating func goOn() -> [Effect] {
+        guard !isPrompting, steering == 0 || cancelled else { return [] }
+        let next = held + later
+        guard let session, !next.isEmpty, !cancelled else { return end(.finished) }
+        (held, later) = ([], [])
+        isPrompting = true
+        return showTaken() + next.map { .emit(.steered($0)) } + [ask(next.joined(separator: "\n\n"), in: session)]
+    }
+
+    private mutating func ask(_ prompt: String, in session: String) -> Effect {
+        .send(peer.request(.prompt, "session/prompt", Prompt(sessionId: session, prompt: [.init(text: prompt)])))
     }
 
     /// Whoever picked a conversation shouldn't end up in another one unawares.
@@ -165,7 +238,8 @@ struct Conversation {
     private mutating func opened(_ id: String) -> [Effect] {
         session = id
         guard let prompt else { return listed ? leave(id) : [] }
-        return [.note(.session(id)), .send(peer.request(.prompt, "session/prompt", Prompt(sessionId: id, prompt: [.init(text: prompt)])))]
+        isPrompting = true
+        return [.note(.session(id)), ask(prompt, in: id)] + (canSteer ? [.emit(.steerable)] : [])
     }
 
     /// The commands are known. The session made to ask for them shouldn't
@@ -245,6 +319,9 @@ struct Conversation {
 
     private mutating func add(_ text: String, _ message: String?) -> [Effect] {
         guard !text.isEmpty, shown <= Self.limit else { return [] }
+        let before = message != lastMessage ? showTaken() : []
+        // Without ids there's no telling where a message ends.
+        isMidMessage = message != nil
         var text = text
         if let message {
             if shown > 0, let lastMessage, lastMessage != message { text = "\n\n" + text }
@@ -255,7 +332,7 @@ struct Conversation {
             text = Self.cut(text, to: text.utf8.count - (shown - Self.limit)) + "\n\n（輸出太長，後面的內容沒有顯示。）"
         }
         reply += text
-        return [.emit(.text(text))]
+        return before + [.emit(.text(text))]
     }
 
     /// At most that many bytes, without breaking a character in half.
@@ -276,7 +353,9 @@ struct Conversation {
         // Most updates only carry output, which isn't shown.
         guard new != old, old != nil || tools.count < Self.maxSteps else { return [] }
         tools[new.id] = new
-        return [.emit(.activity(new))]
+        guard old == nil else { return [.emit(.activity(new))] }
+        isMidMessage = false
+        return showTaken() + [.emit(.activity(new))]
     }
 
     private func title(of call: ToolCall) -> String {

@@ -75,15 +75,67 @@ final class ActivityRow: NSView {
     }
 }
 
+/// What the user told the agent while it was at work.
+final class SteerRow: NSView {
+    private static let padding = NSSize(width: 10, height: 6)
+    private let label = NSTextField(wrappingLabelWithString: "")
+
+    override var isFlipped: Bool { true }
+
+    init(_ text: String) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        layer?.cornerCurve = .continuous
+        label.stringValue = text
+        label.font = .systemFont(ofSize: 14)
+        label.textColor = .labelColor
+        // It's there as a reminder, not to be read in full.
+        label.maximumNumberOfLines = 4
+        label.cell?.truncatesLastVisibleLine = true
+        label.toolTip = text
+        label.setAccessibilityLabel("你說：\(text)")
+        addSubview(label)
+        colour()
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    /// As wide as its text, up to the width there is.
+    func size(width: CGFloat) -> NSSize {
+        let room = NSSize(width: width - 2 * Self.padding.width, height: .greatestFiniteMagnitude)
+        let text = label.cell?.cellSize(forBounds: NSRect(origin: .zero, size: room)) ?? .zero
+        return NSSize(width: min(width, ceil(text.width) + 2 * Self.padding.width), height: ceil(text.height) + 2 * Self.padding.height)
+    }
+
+    override func layout() {
+        super.layout()
+        label.frame = bounds.insetBy(dx: Self.padding.width, dy: Self.padding.height)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        colour()
+    }
+
+    private func colour() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.07).cgColor
+        }
+    }
+}
+
 /// The reply: text and steps in the order they came.
 final class TranscriptView: NSView {
     private enum Block {
         case text(StreamingText)
         case activity(ActivityRow)
+        case steer(SteerRow)
         var view: NSView {
             switch self {
             case .text(let v): v
             case .activity(let v): v
+            case .steer(let v): v
             }
         }
     }
@@ -146,6 +198,7 @@ final class TranscriptView: NSView {
             case .text(let s): said += s
             case .rewriteLine(let s): said = said.prefix(upTo: said.lastIndex(of: "\n").map(said.index(after:)) ?? said.startIndex) + s
             case .activity(let a): if known.insert(a.id).inserted { step() }
+            case .steered: step()
             default: break
             }
         }
@@ -154,6 +207,10 @@ final class TranscriptView: NSView {
     }
 
     var isEmpty: Bool { blocks.isEmpty && buffer.isEmpty }
+    /// Whether any of it came from the agent.
+    var hasReply: Bool {
+        blocks.contains { if case .steer = $0 { false } else { true } } || buffer.contains { if case .steered = $0 { false } else { true } }
+    }
     /// Whether everything that came in is shown.
     var isDrained: Bool { buffer.isEmpty }
 
@@ -234,6 +291,7 @@ final class TranscriptView: NSView {
                     rows[a.id] = row
                     append(.activity(row))
                 }
+            case .steered(let s): append(.steer(SteerRow(s)))
             default: break
             }
         }
@@ -265,13 +323,17 @@ final class TranscriptView: NSView {
         var lastWasRow: Bool?
         for block in blocks {
             let height: CGFloat
+            var x: CGFloat = 0, w = width
             let isRow: Bool
             switch block {
             case .text(let t): height = t.height(width: width); isRow = false
             case .activity: height = ActivityRow.height; isRow = true
+            case .steer(let row):
+                let size = row.size(width: width * 0.8)
+                (x, w, height, isRow) = (width - size.width, size.width, size.height, false)
             }
             if let lastWasRow, height > 0 { y += lastWasRow && isRow ? 4 : 10 }
-            let frame = NSRect(x: 0, y: y, width: width, height: height)
+            let frame = NSRect(x: x, y: y, width: w, height: height)
             if block.view.frame != frame { block.view.frame = frame }
             y += height
             if height > 0 { lastWasRow = isRow }

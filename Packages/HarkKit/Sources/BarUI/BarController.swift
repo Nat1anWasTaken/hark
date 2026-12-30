@@ -64,6 +64,17 @@ public final class BarController: NSObject, NSWindowDelegate {
     /// The last run failed or was stopped, so its prompt is still wanted.
     private var keepsPrompt = false
     private var isStopping = false
+    /// The agent takes what it's told while it works.
+    private var isSteerable = false
+    private var canSteer: Bool { phase == .running && isSteerable && !isStopping }
+    /// What it was told during this run, and whether it took it.
+    private var steers: [(text: String, isTaken: Bool)] = []
+    /// The last one on its way, so that they arrive in order.
+    private var steering: Task<Void, Never>?
+    /// Texts that didn't get anywhere, to put back into the prompt as soon as
+    /// that doesn't get in the way of writing.
+    private var returned: [String] = []
+    private var usualPlaceholder: String
     private var questionShown = Date.distantPast
     /// Answers this soon after a question appeared were meant for something
     /// else: nobody reads that fast.
@@ -90,6 +101,7 @@ public final class BarController: NSObject, NSWindowDelegate {
 
     public override init() {
         view = BarView(frame: .zero)
+        usualPlaceholder = view.prompt.placeholder
         completion = CommandCompletion(view.prompt, view.commandMenu)
         panel = BarPanel(size: NSSize(width: BarView.width + 2 * BarView.margin, height: 600 + 2 * BarView.margin))
         super.init()
@@ -234,18 +246,53 @@ public final class BarController: NSObject, NSWindowDelegate {
 
     private var trimmed: String { view.prompt.string.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    private func sendPressed() { phase == .running ? stop() : submit() }
+    private func sendPressed() { view.send.isRunning ? stop() : submit() }
 
     public func submit() {
-        guard phase != .running else { return }
+        guard phase != .running || canSteer else { return }
         if dictation != .off {
             submitAfterDictation = true
             setListening(false)
             return
         }
         recalled = nil
+        if phase == .running { return steer() }
         if !trimmed.isEmpty { onSent(trimmed) }
         send(onSubmit, in: conversation()?.id)
+    }
+
+    static let waitingForAgent = "已送出，agent 做到下一步就會看到。"
+
+    /// Tell the agent at work what's in the prompt.
+    private func steer() {
+        let text = trimmed
+        guard !text.isEmpty, let session else { return }
+        // Commands are for the start of a turn, and Hark's own would reach the
+        // agent as mere words. A path may still come first.
+        let first = text.prefix { !$0.isWhitespace }
+        if first.hasPrefix("/"), !first.dropFirst().contains("/") {
+            return fail("工作進行中不能使用指令。請等這一輪結束，或先停止。")
+        }
+        onSent(text)
+        steers.append((text, false))
+        view.prompt.string = ""
+        if view.footer == .notice { view.showFooter(nil) }
+        refresh()
+        steering = Task { [steering] in
+            await steering?.value
+            await session.steer(text)
+        }
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard let self, self.canSteer, self.steers.contains(where: { !$0.isTaken }), self.view.footer == nil else { return }
+            self.showStatus(Self.waitingForAgent)
+        }
+    }
+
+    private func steerSettled(_ text: String, taken: Bool) {
+        guard let i = steers.firstIndex(where: { $0.text == text && !$0.isTaken }) else { return }
+        if taken { steers[i].isTaken = true } else { steers.remove(at: i) }
+        if view.notice.message == Self.waitingForAgent, steers.allSatisfy(\.isTaken) { showStatus(nil) }
     }
 
     /// Run a prompt in some other way than `onSubmit`, this once.
@@ -270,6 +317,9 @@ public final class BarController: NSObject, NSWindowDelegate {
             phase = .running
             keepsPrompt = false
             isStopping = false
+            isSteerable = false
+            steers = []
+            steering = nil
             view.ball.show(.working)
             refresh()
             following = Task { [weak self] in
@@ -291,6 +341,9 @@ public final class BarController: NSObject, NSWindowDelegate {
     public func stop() {
         guard phase == .running, let session else { return }
         isStopping = true
+        submitAfterDictation = false
+        setListening(false)
+        refresh()
         Task { await session.cancel() }
     }
 
@@ -311,29 +364,61 @@ public final class BarController: NSObject, NSWindowDelegate {
         case .permissionWithdrawn(let id):
             questions.removeAll { $0.id == id }
             showQuestion()
+        case .steerable:
+            // Make room for what's to be said next.
+            isSteerable = true
+            if trimmed == sent { view.prompt.string = "" }
+            refresh()
+        case .steered(let text):
+            steerSettled(text, taken: true)
+            view.transcript.add(event)
+            if let owner { replies[owner, default: []].append(event) }
+        case .steerRefused(let text, let message):
+            steerSettled(text, taken: false)
+            returned.append(text)
+            refresh()
+            fail(message)
         case .finished:
+            let isUndone = isStopping && !view.transcript.hasReply
+            if isUndone, isSteerable {
+                returned += [sent] + steers.map(\.text)
+            } else {
+                returnSteers()
+            }
             ended()
-            if view.transcript.isEmpty, isStopping {
+            if isUndone {
                 // Stopped before anything came of it: back to editing.
                 phase = .idle
+                if !view.transcript.isEmpty {
+                    view.resetReply()
+                    if let owner { replies[owner] = nil }
+                }
                 if isBall { leave() }
             } else if view.transcript.isEmpty {
                 // Handed over to a terminal, or nothing to say.
                 clearRun()
-                if isBall { leave() } else { hide() }
+                if isBall {
+                    leave()
+                } else if trimmed.isEmpty, dictation == .off {
+                    hide()
+                }
             } else if isBall {
                 unseen = true
                 let reply = MarkdownStyle.summary(view.transcript.lastReply)
                 view.ball.show(.done, reply)
                 announce(reply)
             } else if isShown {
-                view.prompt.selectAll()
+                // Anything else is what comes next, and typing on mustn't
+                // replace it.
+                if trimmed == sent { view.prompt.selectAll() }
                 announce(view.transcript.plainText)
             } else {
                 unseen = true
                 onHiddenEvent(.finished(prompt: sent, reply: view.transcript.plainText))
             }
         case .failed(let message):
+            returnSteers()
+            if isSteerable, returned.isEmpty, trimmed.isEmpty, dictation == .off { returned = [sent] }
             ended()
             keepsPrompt = true
             fail(message)
@@ -344,6 +429,17 @@ public final class BarController: NSObject, NSWindowDelegate {
                 onHiddenEvent(.failed(prompt: sent, message: message))
             }
         }
+    }
+
+    /// The run is over, and the agent never took these.
+    private func returnSteers() { returned += steers.filter { !$0.isTaken }.map(\.text) }
+
+    /// Before whatever is being written by now.
+    private func putReturnedBack() {
+        guard !returned.isEmpty, phase != .running || canSteer, dictation == .off, !view.prompt.isComposing else { return }
+        let texts = returned + (trimmed.isEmpty ? [] : [view.prompt.string])
+        returned = []
+        view.prompt.string = texts.joined(separator: "\n")
     }
 
     private func announce(_ text: String) {
@@ -408,7 +504,12 @@ public final class BarController: NSObject, NSWindowDelegate {
     }
 
     /// What an empty prompt says.
-    public func setPlaceholder(_ text: String) { view.prompt.placeholder = text }
+    public func setPlaceholder(_ text: String) {
+        usualPlaceholder = text
+        showPlaceholder()
+    }
+
+    private func showPlaceholder() { view.prompt.placeholder = canSteer ? "補充或更正…" : usualPlaceholder }
 
     // MARK: History
 
@@ -479,7 +580,7 @@ public final class BarController: NSObject, NSWindowDelegate {
 
     public func setListening(_ on: Bool) {
         if on {
-            guard dictation != .listening, phase != .running else { return }
+            guard dictation != .listening, phase != .running || canSteer else { return }
             // Still waiting for the last words of the one before: keep what
             // there is and go on after it.
             if dictation == .settling { view.prompt.endDictation() }
@@ -568,13 +669,17 @@ public final class BarController: NSObject, NSWindowDelegate {
     }
 
     private func refresh() {
-        view.send.isRunning = phase == .running
+        putReturnedBack()
+        showPlaceholder()
+        let isLocked = phase == .running && !canSteer
+        // With something to say, the button says it; ⌘. still stops.
+        view.send.isRunning = phase == .running && (isLocked || trimmed.isEmpty)
         view.send.isEnabled = phase == .running || !trimmed.isEmpty
-        view.mic.isEnabled = phase != .running && dictation != .settling
+        view.mic.isEnabled = !isLocked && dictation != .settling
         view.mic.isListening = dictation == .listening
         view.mic.isConnecting = dictation == .listening && connecting
         view.mic.isSettling = dictation == .settling
-        view.prompt.isEditable = phase != .running
+        view.prompt.isEditable = !isLocked
         completion.update()
     }
 

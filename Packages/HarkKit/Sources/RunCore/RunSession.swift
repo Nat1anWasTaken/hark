@@ -8,8 +8,17 @@ public protocol RunSession: Sendable {
     /// Answer a `.permission` event with the id of one of its options.
     func respond(to request: PermissionRequest.ID, with option: PermissionOption.ID) async
 
+    /// Tell the agent something while it's at work, once `.steerable` came.
+    /// Answered with `.steered` or `.steerRefused`, unless the run ends first.
+    func steer(_ text: String) async
+
     /// Stop the work. `events` still ends with `.finished` or `.failed`.
     func cancel() async
+}
+
+extension RunSession {
+    /// Most can't be steered, and never say they can.
+    public func steer(_ text: String) async {}
 }
 
 public enum RunEvent: Sendable, Equatable {
@@ -24,6 +33,12 @@ public enum RunEvent: Sendable, Equatable {
     case permission(PermissionRequest)
     /// The agent no longer waits for this request.
     case permissionWithdrawn(PermissionRequest.ID)
+    /// From now on the agent can be told things while it's at work.
+    case steerable
+    /// The agent took what it was told, and this is its place in the reply.
+    case steered(String)
+    /// The agent didn't take it, and why.
+    case steerRefused(String, String)
     case finished
     case failed(String)
 }

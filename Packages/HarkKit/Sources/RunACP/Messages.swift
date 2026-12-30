@@ -25,8 +25,9 @@ struct Initialize: Encodable {
         /// is preferred: it doesn't repeat the whole conversation first.
         var reopen: String?
         var canDelete: Bool
+        var canSteer: Bool
 
-        private enum Keys: CodingKey { case protocolVersion, agentCapabilities }
+        private enum Keys: CodingKey { case protocolVersion, agentCapabilities, _meta }
         private enum Capabilities: CodingKey { case loadSession, sessionCapabilities }
 
         init(from decoder: any Decoder) throws {
@@ -37,6 +38,8 @@ struct Initialize: Encodable {
             let session = (try? able?.decode([String: Value].self, forKey: .sessionCapabilities)) ?? [:]
             func has(_ name: String) -> Bool { if case .object? = session[name] { true } else { false } }
             canDelete = has("delete")
+            let extras = (try? c.decode([String: Value].self, forKey: ._meta)) ?? [:]
+            canSteer = if case .object(let steering)? = extras["steering"], case .bool(true)? = steering["supported"] { true } else { false }
             reopen = has("resume") ? "session/resume" : (try? able?.decode(Bool.self, forKey: .loadSession)) == true ? "session/load" : nil
         }
     }
@@ -68,6 +71,26 @@ struct Prompt: Encodable {
     var prompt: [Block]
 
     struct Result: Decodable { var stopReason: String }
+}
+
+/// Something for the turn that's already running. Not part of ACP yet, but
+/// Claude, Codex, OpenCode and Pi all take it like this.
+/// https://github.com/agentclientprotocol/agent-client-protocol/pull/1261
+struct Steer: Encodable {
+    static let method = "_session/steering"
+
+    struct Meta: Encodable {
+        /// Without a turn to join, the agent would start one of its own, and
+        /// never say when that's over.
+        struct Steering: Encodable { let idleBehavior = "promptRequired" }
+        let steering = Steering()
+    }
+
+    var sessionId: String
+    var prompt: [Prompt.Block]
+    let _meta = Meta()
+
+    struct Result: Decodable { var outcome: String }
 }
 
 struct Cancel: Encodable { var sessionId: String }
