@@ -86,7 +86,7 @@ final class BarView: NSView {
         line.alphaValue = 0
         menuLine.wantsLayer = true
         menuLine.alphaValue = 0
-        for v in [replySpace, footerSpace, menuSpace, prompt, mic, send, line, menuLine, copyButton] { sheet.addSubview(v) }
+        for v in [replySpace, footerSpace, menuSpace, prompt, mic, send, line, menuLine] { sheet.addSubview(v) }
         content.addSubview(sheet)
         content.addSubview(ball)
         ball.isHidden = true
@@ -97,6 +97,8 @@ final class BarView: NSView {
         menuSpace.clipsToBounds = true
         menuSpace.addSubview(commandMenu)
         replySpace.addSubview(transcript)
+        // In there, so that without a reply it can't cover anything else.
+        replySpace.addSubview(copyButton)
         footerSpace.addSubview(permission)
         footerSpace.addSubview(notice)
         permission.isHidden = true
@@ -356,7 +358,7 @@ final class BarView: NSView {
         let footSize = NSSize(width: innerWidth, height: footerContent)
         permission.frame = NSRect(origin: NSPoint(x: Self.inset, y: fy), size: footSize)
         notice.frame = permission.frame
-        copyButton.setFrameOrigin(NSPoint(x: Self.width - 14 - RoundButton.size, y: restTop + 8))
+        copyButton.setFrameOrigin(NSPoint(x: Self.width - 14 - RoundButton.size, y: 8))
         CATransaction.commit()
     }
 

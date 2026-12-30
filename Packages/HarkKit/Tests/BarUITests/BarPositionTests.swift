@@ -97,3 +97,20 @@ private let screens = [
     #expect(zip(path, path.dropFirst()).allSatisfy { $0.turns < $1.turns }, "it never stops")
     #expect(path.allSatisfy { $0.tail > 0 && $0.tail < 1 })
 }
+
+@Test(arguments: [false, true], ["", "a", "a\n\nb\n\nc"])
+func theButtonsCanBeClicked(growsUp: Bool, reply: String) throws {
+    let view = BarView(frame: NSRect(x: 0, y: 0, width: 720, height: 680))
+    let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = view
+    view.growsUp = growsUp
+    if !reply.isEmpty { view.restoreReply([.text(reply)]) }
+    view.snap()
+    view.layoutSubtreeIfNeeded()
+    for button in [view.send, view.mic] {
+        let middle = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: view.superview)
+        let hit = try #require(view.hitTest(middle))
+        #expect(hit.isDescendant(of: button), "\(hit) is in the way")
+    }
+}
