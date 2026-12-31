@@ -16,7 +16,7 @@ public enum AgentNote: Sendable, Equatable {
 
 /// One prompt over ACP, without any I/O: it takes what the agent sends and
 /// what the user does, and says what should happen. Without a prompt it only
-/// finds out which commands there are.
+/// finds out which commands there are, or what was said in an earlier session.
 struct Conversation {
     enum Effect {
         case send(Data)
@@ -40,6 +40,9 @@ struct Conversation {
     /// Whether to fail without the earlier session instead of starting over.
     private let insists: Bool
     private let clientVersion: String
+    /// There's nothing to send, only an earlier session to show.
+    private let recalls: Bool
+    private var replay = Replay()
 
     private var peer = RPCPeer<Call>()
     private var session: String?
@@ -78,6 +81,7 @@ struct Conversation {
         self.prompt = prompt
         self.earlier = earlier
         insists = insisting
+        recalls = prompt == nil && earlier != nil
         self.clientVersion = clientVersion
     }
 
@@ -154,6 +158,7 @@ struct Conversation {
         do {
             // Sessions get deleted, and then there's only starting over.
             if call == .reopen, case .failure(let error) = result {
+                if recalls { return end(.failed(Failure.error(error))) }
                 return insists ? lost(Failure.reopening(error)) : newSession()
             }
             // Nor is a steer that failed a reason to stop the work.
@@ -167,11 +172,16 @@ struct Conversation {
                 canSteer = agent.canSteer
                 canList = agent.canList
                 guard let earlier else { return newSession() }
+                if recalls {
+                    guard agent.canLoad else { return end(.failed(Failure.cannotReopen)) }
+                    return [.send(peer.request(.reopen, ReopenSession.load, ReopenSession(sessionId: earlier, cwd: directory)))]
+                }
                 guard let method = agent.reopen else { return insists ? lost(Failure.cannotReopen) : newSession() }
                 return [.send(peer.request(.reopen, method, ReopenSession(sessionId: earlier, cwd: directory)))]
             case .newSession:
                 return opened(try body.decode(NewSession.Result.self).sessionId)
             case .reopen:
+                if recalls { return replay.events().map { .emit($0) } + end(.finished) }
                 return earlier.map { opened($0) } ?? newSession()
             case .prompt:
                 let reason = try body.decode(Prompt.Result.self).stopReason
@@ -272,7 +282,7 @@ struct Conversation {
         guard let ask = try? body.decode(AskPermission.self), !ask.options.isEmpty else {
             return [.send(peer.answer(id, RPCError.invalidParams))]
         }
-        if cancelled { return [.send(peer.answer(id, AskPermission.Answer.cancelled))] }
+        if cancelled || recalls { return [.send(peer.answer(id, AskPermission.Answer.cancelled))] }
 
         asked += 1
         // A kind this doesn't know could mean anything, so it isn't offered.
@@ -321,11 +331,15 @@ struct Conversation {
                 isTitled = true
                 return [.note(.title(title, of: update.sessionId))]
             }
+            if recalls {
+                if update.sessionId == earlier { recall(update.update) }
+                return []
+            }
             guard update.sessionId == session else { return [] }
             switch update.update {
             case .text(let text, let message): return add(text, message)
             case .tool(let call): return add(call)
-            case .commands, .title, .other: return []
+            case .heard, .commands, .title, .other: return []
             }
         case "$/cancel_request":
             guard let id = try? body.decode(CancelRequest.self).requestId,
@@ -333,6 +347,15 @@ struct Conversation {
             return withdraw(questions.remove(at: i))
         default:
             return []
+        }
+    }
+
+    private mutating func recall(_ update: SessionUpdate.Update) {
+        switch update {
+        case .heard(let text, let message): replay.hear(text, message)
+        case .text(let text, let message): replay.reply(text, message)
+        case .tool(let call): for case .emit(.activity(let step)) in add(call) { replay.step(step) }
+        case .commands, .title, .other: break
         }
     }
 
@@ -370,7 +393,7 @@ struct Conversation {
         }
         let new = Activity(id: call.toolCallId, title: String(title(of: call).unicodeScalars.prefix(300)), state: state)
         // Most updates only carry output, which isn't shown.
-        guard new != old, old != nil || tools.count < Self.maxSteps else { return [] }
+        guard new != old, old != nil || recalls || tools.count < Self.maxSteps else { return [] }
         tools[new.id] = new
         guard old == nil else { return [.emit(.activity(new))] }
         isMidMessage = false

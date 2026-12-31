@@ -24,6 +24,8 @@ struct Initialize: Encodable {
         /// The call that opens an earlier session, if there is one. Resuming
         /// is preferred: it doesn't repeat the whole conversation first.
         var reopen: String?
+        /// Whether it can repeat an earlier session.
+        var canLoad: Bool
         var canDelete: Bool
         var canSteer: Bool
         var canList: Bool
@@ -42,7 +44,8 @@ struct Initialize: Encodable {
             canList = has("list")
             let extras = (try? c.decode([String: Value].self, forKey: ._meta)) ?? [:]
             canSteer = if case .object(let steering)? = extras["steering"], case .bool(true)? = steering["supported"] { true } else { false }
-            reopen = has("resume") ? "session/resume" : (try? able?.decode(Bool.self, forKey: .loadSession)) == true ? "session/load" : nil
+            canLoad = (try? able?.decode(Bool.self, forKey: .loadSession)) == true
+            reopen = has("resume") ? "session/resume" : canLoad ? ReopenSession.load : nil
         }
     }
 }
@@ -59,6 +62,8 @@ struct NewSession: Encodable {
 
 /// For `session/resume` and `session/load`.
 struct ReopenSession: Encodable {
+    static let load = "session/load"
+
     var sessionId: String
     var cwd: String
     let mcpServers: [NewSession.Server] = []
@@ -175,6 +180,8 @@ struct ToolCall: Decodable {
 struct SessionUpdate: Decodable {
     enum Update {
         case text(String, message: String?)
+        /// What the user said, when a session is repeated.
+        case heard(String, message: String?)
         case tool(ToolCall)
         case commands([Command])
         /// Nil if there's no longer one.
@@ -193,11 +200,13 @@ struct SessionUpdate: Decodable {
         let c = try decoder.container(keyedBy: Keys.self)
         sessionId = try c.decode(String.self, forKey: .sessionId)
         let u = try c.nestedContainer(keyedBy: UpdateKeys.self, forKey: .update)
-        switch try u.decode(String.self, forKey: .sessionUpdate) {
-        case "agent_message_chunk":
+        let kind = try u.decode(String.self, forKey: .sessionUpdate)
+        switch kind {
+        case "agent_message_chunk", "user_message_chunk":
             let content = try u.decode(Content.self, forKey: .content)
             let id = try u.decodeIfPresent(String.self, forKey: .messageId)
-            update = content.type == "text" ? .text(content.text ?? "", message: id) : .other
+            let text = content.text ?? ""
+            update = content.type != "text" ? .other : kind == "user_message_chunk" ? .heard(text, message: id) : .text(text, message: id)
         case "tool_call", "tool_call_update":
             update = .tool(try c.decode(ToolCall.self, forKey: .update))
         case "available_commands_update":

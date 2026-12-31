@@ -4,7 +4,8 @@ import RunCore
 import Synchronization
 
 /// Runs a profile's command as an ACP agent and gives it the prompt.
-/// Without one, it asks which commands the agent has and leaves again.
+/// Without one, it asks which commands the agent has and leaves again. With
+/// only an earlier session, what was said there is what happens.
 public final class ACPSession: RunSession {
     public let events: AsyncStream<RunEvent>
     private let out: AsyncStream<RunEvent>.Continuation

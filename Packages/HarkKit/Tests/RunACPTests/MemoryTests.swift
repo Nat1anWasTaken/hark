@@ -89,6 +89,59 @@ private func methods(_ agent: FakeAgent) throws -> [String] {
     }
 }
 
+@Suite(.timeLimit(.minutes(1))) struct Recalling {
+    @Test func anEarlierSessionIsShownAsItWas() async throws {
+        // Resuming would be quicker, but repeats nothing.
+        let agent = try FakeAgent(handshake("{\"loadSession\": True, \"sessionCapabilities\": {\"resume\": {}, \"delete\": {}}}", """
+        load = recv()
+        def user(t, id=None): update("user_message_chunk", content={"type": "text", "text": t}, **({"messageId": id} if id else {}))
+        update("available_commands_update", availableCommands=[])
+        user("fix "); user("it")
+        text("Looking.", "a"); update("tool_call", toolCallId="c", title="Read", status="pending")
+        update("tool_call_update", toolCallId="c", status="completed")
+        text("Do", "b"); text("ne", "b"); text("Really.", "d")
+        send(method="session/update", params={"sessionId": "child", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "no"}}})
+        user("thanks"); text("Sure."); reply(load, {}); recv()
+        """), handshake: false)
+        defer { agent.delete() }
+        let notes = Notes()
+        #expect(await play(agent.session(nil, resuming: "s1", notes.add)) == [
+            .steered("fix it"), .text("Looking."), .activity(.init(id: "c", title: "Read", state: .done)), .text("Done\n\nReally."),
+            .steered("thanks"), .text("Sure."), .finished,
+        ])
+        #expect(try methods(agent) == ["initialize", "session/load"], "nothing is sent, and above all nothing deleted")
+        #expect(notes.list == [.commands([])])
+        #expect(try await agent.isGone())
+    }
+
+    @Test func itMayNotBePossible() async throws {
+        let gone = try FakeAgent(handshake("{\"loadSession\": True}", """
+        send(id=recv()["id"], error={"code": -32602, "message": "Unknown session"}); recv()
+        """), handshake: false)
+        defer { gone.delete() }
+        let notes = Notes()
+        #expect(await play(gone.session(nil, resuming: "s1", notes.add)) == [.failed("Unknown session")])
+        #expect(notes.list == [], "it may only be for now")
+
+        let unable = try FakeAgent(handshake("{\"sessionCapabilities\": {\"resume\": {}}}", "recv()"), handshake: false)
+        defer { unable.delete() }
+        #expect(await play(unable.session(nil, resuming: "s1")) == [.failed(Failure.cannotReopen)])
+        #expect(try methods(unable) == ["initialize"])
+    }
+
+    @Test func ofALongOneTheEndIsKept() {
+        let cut = RunEvent.text("（較早的內容沒有顯示。）\n\n")
+        var replay = Replay()
+        #expect(replay.events() == [])
+        for i in 0..<4 { replay.hear("q\(i)", nil); replay.reply("a\(i)", nil) }
+        #expect(replay.events().count == 8)
+        #expect(replay.events(count: 3) == [cut, .steered("q3"), .text("a3")], "from the start of a turn")
+        #expect(replay.events(bytes: 8) == [cut, .steered("q2"), .text("a2"), .steered("q3"), .text("a3")])
+        replay.reply("會議", nil)
+        #expect(replay.events(bytes: 4) == [cut, .text("議")])
+    }
+}
+
 @Suite(.timeLimit(.minutes(1))) struct Listing {
     private static let commands = """
     availableCommands=[{"name": "review", "description": "Look\\nover  it", "input": {"hint": "what"}}, {"name": "/undo"}, {"name": "undo"}, 7, {"name": "a b"}, {"name": ""}]
