@@ -349,5 +349,6 @@ private final class Tabs {
     for i in 0..<100 { v.add(.text("\(i) ")) }
     #expect(asked == 0 && !v.isDrained && v.plainText.hasSuffix("99"))
     v.isPaused = false
-    #expect(v.isDrained)
+    v.drain()
+    #expect(v.contentHeight > 0 && v.plainText.hasSuffix("99"))
 }

@@ -140,7 +140,7 @@ private let forever = ScriptedSession.Step.wait(.seconds(60))
     v.add(.steered("mine"))
     v.add(.text("after"))
     #expect(v.lastReply == "after" && v.hasReply)
-    v.flush()
+    v.drain()
     #expect(v.lastReply == "after" && v.plainText == "before\nafter")
 }
 
@@ -148,7 +148,7 @@ private let forever = ScriptedSession.Step.wait(.seconds(60))
     let v = TranscriptView(frame: NSRect(x: 0, y: 0, width: 596, height: 400))
     v.add(.text("first"))
     for i in 0..<3 { v.add(.steered("\(i)")); v.add(.activity(Activity(id: "\(i)", title: "t", state: .done))) }
-    v.flush()
+    v.drain()
     for _ in 0..<20 { _ = v.tick(0.1) }
     func find(in view: NSView) -> StreamingText? { view as? StreamingText ?? view.subviews.lazy.compactMap { find(in: $0) }.first }
     let text = try #require(find(in: v))

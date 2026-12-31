@@ -305,7 +305,7 @@ private func reopen(_ h: Harness) {
     #expect(v.isDrained && frames > 3)
     #expect(v.plainText.count == 39_999)
     for i in 0..<100_000 { v.add(.rewriteLine("\(i)")) }
-    v.flush()
+    v.drain()
     #expect(v.isDrained && v.plainText.hasSuffix("99999"))
     #expect(longest < 0.25, "\(longest)")
 }

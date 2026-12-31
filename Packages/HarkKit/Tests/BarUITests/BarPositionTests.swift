@@ -47,7 +47,7 @@ private let screens = [
 
     v.transcript.add(.text("one\n\ntwo\n\nthree"))
     v.transcript.layoutSubtreeIfNeeded()
-    v.transcript.flush()
+    v.transcript.drain()
     v.notice.show("careful", isError: true)
     v.showFooter(.notice)
     let reply = v.convert(v.transcript.bounds, from: v.transcript)
