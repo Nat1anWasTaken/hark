@@ -20,8 +20,8 @@ private final class Harness {
             return session!
         }
         bar.onListen = { [unowned self] in listening.append($0) }
-        bar.onHiddenEvent = { [unowned self] in
-            switch $0 {
+        bar.onHiddenEvent = { [unowned self] event, _ in
+            switch event {
             case .finished(_, let reply): hidden.append("finished \(reply)")
             case .failed(_, let message): hidden.append("failed \(message)")
             case .permission(_, let title): hidden.append("permission \(title)")
@@ -247,7 +247,7 @@ private func reopen(_ h: Harness) {
 @Test func theReplyStaysWhileTheConversationGoesOn() async {
     let h = Harness([.emit(.text("hi")), .emit(.finished)])
     var goesOn = true
-    h.bar.conversation = { ("a", goesOn) }
+    h.bar.goesOn = { _ in goesOn }
     h.bar.type("first")
     h.bar.submit()
     await h.wait { !h.bar.isRunning }
@@ -263,24 +263,26 @@ private func reopen(_ h: Harness) {
     #expect(!h.bar.contents.contains("hi"), "that was another conversation")
 }
 
-@Test func eachConversationHasItsOwnReply() async {
+@Test func eachOwnerHasAConversation() async {
     let h = Harness([.emit(.text("from a")), .emit(.finished)])
-    var id = "a"
-    h.bar.conversation = { (id, true) }
+    h.bar.appears = false
+    h.bar.goesOn = { _ in true }
+    h.bar.open("a")
     h.bar.type("first")
     h.bar.submit()
     await h.wait { !h.bar.isRunning }
-    id = "b"
-    reopen(h)
-    #expect(!h.bar.contents.contains("from a"))
-    id = "a"
-    reopen(h)
-    #expect(h.bar.contents.contains("from a"))
+    h.bar.hide()
+    h.bar.open("b")
+    #expect(!h.bar.contents.contains("from a") && h.bar.owner == "b")
+    h.bar.hide()
+    h.bar.open("a")
+    #expect(h.bar.contents.contains("from a") && h.bar.owner == "a")
+    #expect(h.bar.names == ["first"], "nothing was asked of b")
 }
 
 @Test func aProfileBeingTriedOutLeavesNoReply() async {
     let h = Harness()
-    h.bar.conversation = { ("a", true) }
+    h.bar.goesOn = { _ in true }
     h.bar.run("try") { _ in ScriptedSession([.emit(.text("hi")), .emit(.finished)]) }
     await h.wait { !h.bar.isRunning }
     reopen(h)

@@ -1,7 +1,11 @@
 import AppKit
 import RunCore
 
-/// Runs the bar: shows it, sends prompts, and follows the run behind it.
+/// Runs the bar: shows it, sends prompts, and follows the runs behind it. The
+/// bar is about one conversation at a time, its current tab; the others go on
+/// by themselves. Closed, all of them share the ball.
+///
+/// Whatever is asked of the app here is about the current tab.
 public final class BarController: NSObject, NSWindowDelegate {
     /// Start working on a prompt. Throwing shows the error and keeps the text.
     public var onSubmit: (String) throws -> any RunSession = { _ in throw CancellationError() }
@@ -19,15 +23,19 @@ public final class BarController: NSObject, NSWindowDelegate {
     /// Say what an empty prompt says with `setPlaceholder`, right away or
     /// whenever it's known.
     public var onWantPlaceholder: () -> Void = {}
-    /// Whose conversation a prompt from the bar belongs to, and whether it
-    /// would go on with an earlier one. The last reply stays for as long as
-    /// it does.
-    public var conversation: () -> (id: String, goesOn: Bool)? = { nil }
+    /// Whether a prompt from that tab would go on with what was said before.
+    /// The last reply stays for as long as it does.
+    public var goesOn: (Int) -> Bool = { _ in false }
+    /// The current tab is to begin a conversation of its own, whatever its
+    /// owner's last one was.
+    public var onFresh: (Int) -> Void = { _ in }
+    /// That tab is gone and won't come back.
+    public var onForget: (Int) -> Void = { _ in }
     /// Start or stop recording. After stopping, `dictationEnded` must follow
     /// once the last words are in.
     public var onListen: (Bool) -> Void = { _ in }
     /// Something needs attention while the bar is hidden.
-    public var onHiddenEvent: (HiddenEvent) -> Void = { _ in }
+    public var onHiddenEvent: (HiddenEvent, _ tab: Int) -> Void = { _, _ in }
     /// The demo turns this off, so it never takes keys from whoever is typing.
     public var takesFocus = true
     /// Where the bar opens; asked at every showing.
@@ -46,52 +54,40 @@ public final class BarController: NSObject, NSWindowDelegate {
         case permission(prompt: String, title: String)
     }
 
-    private enum Phase { case idle, running, done }
-
     private let panel: BarPanel
     private let view: BarView
     private let completion: CommandCompletion
-    private var phase = Phase.idle
-    private var session: (any RunSession)?
-    private var following: Task<Void, Never>?
-    private var questions: [PermissionRequest] = []
-    /// What the ball says while the agent works.
-    private var work = LatestWork()
+    /// In the order they were opened, so that each keeps its number. There's
+    /// always at least one.
+    private var tabs: [Tab]
+    private var current: Tab
+    /// Closed by hand, to bring back: the last one last, and where it was.
+    private var closed: [(tab: Tab, index: Int)] = []
+    private static let mostClosed = 10
+    private var uses = 0
     /// Keeps the ball from saying the next thing too soon.
     private var glance: Task<Void, Never>?
-    private var sent = ""
-    /// The conversation the reply on show belongs to.
-    private var owner: String?
-    /// The last reply in each conversation, to bring back after the bar was
-    /// used for another one.
-    private var replies: [String: [RunEvent]] = [:]
-    /// The last run failed or was stopped, so its prompt is still wanted.
-    private var keepsPrompt = false
-    private var isStopping = false
-    /// The agent takes what it's told while it works.
-    private var isSteerable = false
-    private var canSteer: Bool { phase == .running && isSteerable && !isStopping }
-    /// What it was told during this run, and whether it took it.
-    private var steers: [(text: String, isTaken: Bool)] = []
-    /// The last one on its way, so that they arrive in order.
-    private var steering: Task<Void, Never>?
-    /// Texts that didn't get anywhere, to put back into the prompt as soon as
-    /// that doesn't get in the way of writing.
-    private var returned: [String] = []
+    /// For when what the ball says now has been there for long enough.
+    private var turningOver: Task<Void, Never>?
+    /// The tab the ball is talking about.
+    private var spokenFor: Int?
+    /// ⌘ is being held.
+    private var hinting: Task<Void, Never>?
     private var usualPlaceholder: String
     private var questionShown = Date.distantPast
+    /// The tab the question on show is from; agents number theirs alike.
+    private var asker: Int?
     /// Answers this soon after a question appeared were meant for something
     /// else: nobody reads that fast.
     var readingTime: TimeInterval = 0.4
-    /// A result that came in while hidden; keep it for the next showing.
-    private var unseen = false
     public private(set) var isShown = false
     /// Not shown, but still there as a ball, because an
     /// agent is at work or has something to say.
     public private(set) var isBall = false
     /// Tests turn this off, so nothing comes up on the screen.
     var appears = true
-    public var isRunning: Bool { phase == .running }
+    public var isRunning: Bool { current.phase == .running }
+    public func isRunning(_ tab: Int) -> Bool { (tabs + closed.map(\.tab)).contains { $0.id == tab && $0.phase == .running } }
     private enum Dictation { case off, listening, settling }
     private var dictation = Dictation.off
     /// Recording, but nobody is on the other end yet.
@@ -105,6 +101,8 @@ public final class BarController: NSObject, NSWindowDelegate {
 
     public override init() {
         view = BarView(frame: .zero)
+        current = Tab(nil, transcript: view.transcript)
+        tabs = [current]
         usualPlaceholder = view.prompt.placeholder
         completion = CommandCompletion(view.prompt, view.commandMenu)
         panel = BarPanel(size: NSSize(width: BarView.width + 2 * BarView.margin, height: 600 + 2 * BarView.margin))
@@ -124,13 +122,18 @@ public final class BarController: NSObject, NSWindowDelegate {
         completion.onChoose = { [weak self] in self?.choose($0, $1) }
         completion.onChange = { [weak self] in self?.view.retarget() }
         completion.history = { [weak self] in self?.history() ?? [] }
-        completion.isAllowed = { [weak self] in self.map { $0.phase != .running && $0.dictation == .off } ?? false }
+        completion.isAllowed = { [weak self] in self.map { $0.current.phase != .running && $0.dictation == .off } ?? false }
         view.send.onPress = { [weak self] in self?.sendPressed() }
         view.mic.onPress = { [weak self] in
             guard let self else { return }
             self.setListening(!self.isListening)
         }
-        view.ball.onPress = { [weak self] in self?.show() }
+        view.ball.onPress = { [weak self] in self?.show(tab: self?.spokenFor) }
+        view.ball.onPick = { [weak self] in self?.show(tab: $0) }
+        view.ball.onList = { [weak self] in self?.rows ?? [] }
+        view.strip.onPick = { [weak self] id in self?.tabs.first { $0.id == id }.map { self?.activate($0) } }
+        view.strip.onClose = { [weak self] id in self?.tabs.first { $0.id == id }.map { self?.close($0) } }
+        panel.onFlags = { [weak self] in self?.flagsChanged($0) }
         view.permission.onAnswer = { [weak self] in self?.answer($0, $1) }
         refresh()
         // Lay out and render once now, so the first showing is as quick as
@@ -144,11 +147,47 @@ public final class BarController: NSObject, NSWindowDelegate {
 
     public func toggle() { isShown ? hide() : show() }
 
-    public func show() {
-        if !unseen { turnToConversation() }
-        unseen = false
+    /// Back to the current tab.
+    public func show() { show(tab: nil) }
+
+    /// - Parameter id: the tab to show; the current one if it's gone.
+    public func show(tab id: Int?) {
+        if !isShown {
+            // An empty tab that was opened and left is nothing to go back to.
+            let isLeft = current.isBlank && trimmed.isEmpty
+            clearExpired()
+            if id == nil, isLeft, let last = tabs.filter({ !$0.isBlank }).max(by: { $0.used < $1.used }) { activate(last) }
+        }
+        if let tab = tabs.first(where: { $0.id == id }) { activate(tab) }
+        appear()
+    }
+
+    /// Go to the conversation with that owner that was used last, or begin one.
+    public func open(_ owner: String) {
+        if !isShown { clearExpired() }
+        let theirs = tabs.filter { $0.owner == owner }.max { ($0.isBlank ? 0 : $0.used) < ($1.isBlank ? 0 : $1.used) }
+        if let theirs {
+            activate(theirs)
+        } else if current.phase == .idle {
+            // Nothing was sent from it, so what's written there comes along.
+            current.owner = owner
+        } else {
+            add(Tab(owner))
+        }
+        appear()
+    }
+
+    private func appear() {
+        if !isShown { tidy() }
+        if !current.unseen { turnToConversation() }
+        current.unseen = false
+        glance?.cancel()
+        glance = nil
+        turningOver?.cancel()
+        turningOver = nil
         panel.takesKeys = true
         onWantPlaceholder()
+        showTabs(animated: isShown)
         if isBall {
             completion.ask()
             grow()
@@ -169,15 +208,19 @@ public final class BarController: NSObject, NSWindowDelegate {
         panel.makeKeyAndOrderFront(nil)
     }
 
-    /// Close the bar, or leave a ball if an agent is still at work.
+    /// Something is still going on, or was never seen.
+    private var needsBall: Bool { tabs.contains { $0.isWorking || $0.unseen } }
+
+    /// Close the bar, or leave a ball if there's an agent still at work.
     public func hide() {
         guard isShown else { return }
         isShown = false
+        flagsChanged([])
         setListening(false)
-        if phase == .running, !isStopping {
+        if needsBall {
             isBall = true
             panel.giveUpKeys()
-            if questions.isEmpty { view.ball.show(.working, work.text, isStep: work.isStep) }
+            tell()
             view.setBall(true)
             return
         }
@@ -186,12 +229,15 @@ public final class BarController: NSObject, NSWindowDelegate {
 
     private func leave() {
         isBall = false
+        turningOver?.cancel()
+        turningOver = nil
         view.animateScale(shown: false)
         fade(to: 0, Motion.hideFade) { [weak self] in
             guard let self, !self.isShown, !self.isBall else { return }
             self.panel.orderOut(nil)
             self.view.setBall(false, animated: false)
             self.view.loop.stop()
+            self.view.dropOthers()
         }
     }
 
@@ -233,19 +279,318 @@ public final class BarController: NSObject, NSWindowDelegate {
     // MARK: Keys
 
     private func keyEquivalent(_ event: NSEvent) -> Bool {
-        guard event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command else { return false }
-        switch event.charactersIgnoringModifiers {
-        case "." where phase == .running:
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        // By their place, as some layouts need ⇧ for digits.
+        if flags.subtracting(.shift) == .control, event.keyCode == 48 {
+            step(flags.contains(.shift) ? -1 : 1)
+            return true
+        }
+        if flags == .command, let digit = Self.digits[event.keyCode] {
+            pick(digit)
+            return true
+        }
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        switch (flags, key) {
+        case (.command, "."?) where current.phase == .running:
             stop()
-            return true
-        case "\r" where view.footer == .permission:
+        case (.command, "\r"?) where view.footer == .permission:
             // Held down, it would go on to answer the next question.
-            if !event.isARepeat, let request = questions.first, let option = view.permission.primary { answer(request.id, option.id) }
-            return true
+            if !event.isARepeat, let request = current.questions.first, let option = view.permission.primary { answer(request.id, option.id) }
+        // Held down, these would open or close one after the other.
+        case (.command, "t"?):
+            if !event.isARepeat { newTab() }
+        case (.command, "w"?):
+            if !event.isARepeat { closeTab() }
+        case ([.command, .shift], "t"?):
+            if !event.isARepeat { reopenTab() }
         default:
             return false
         }
+        return true
     }
+
+    private static let digits: [UInt16: Int] = [18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 22: 6, 26: 7, 28: 8, 25: 9]
+
+    /// Holding ⌘ alone shows which number leads where.
+    private func flagsChanged(_ flags: NSEvent.ModifierFlags) {
+        hinting?.cancel()
+        hinting = nil
+        guard flags.intersection([.command, .shift, .option, .control]) == .command, isShown, tabs.count > 1 else {
+            view.strip.showsNumbers = false
+            return
+        }
+        hinting = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Motion.hint))
+            if !Task.isCancelled { self?.view.strip.showsNumbers = true }
+        }
+    }
+
+    // MARK: Tabs
+
+    /// The current tab, and who a prompt from it goes to.
+    public var tab: Int { current.id }
+    public var owner: String? { current.owner }
+    public func owner(of tab: Int) -> String? { (tabs + closed.map(\.tab)).first { $0.id == tab }?.owner }
+    public func isOpen(_ tab: Int) -> Bool { tabs.contains { $0.id == tab } }
+
+    /// Call the current conversation something else; nil until the next prompt.
+    public func rename(_ title: String?) { rename(current, title) }
+
+    /// Call a tab's conversation what its agent calls it.
+    public func rename(tab id: Int, _ title: String) {
+        guard let tab = (tabs + closed.map(\.tab)).first(where: { $0.id == id }) else { return }
+        rename(tab, title)
+        // It's the conversation's, whatever comes of this prompt.
+        tab.earlierTitle = tab.title
+    }
+
+    private func rename(_ tab: Tab, _ title: String?) {
+        tab.title = title.flatMap(Tab.title)
+        showPlaceholder()
+        changed()
+    }
+
+    /// Begin another conversation with the same owner; the others go on.
+    public func newTab() {
+        guard isShown else { return }
+        if current.isBlank, dictation == .off, trimmed.isEmpty {
+            // Already an empty one, but it might go on with an earlier one.
+            onFresh(current.id)
+            onWantPlaceholder()
+            return
+        }
+        let tab = Tab(current.owner)
+        add(tab)
+        onFresh(tab.id)
+        onWantPlaceholder()
+    }
+
+    private func add(_ tab: Tab) {
+        tabs.append(tab)
+        activate(tab)
+    }
+
+    /// The nth tab, or the last one for 9, however many there are.
+    public func pick(_ number: Int) {
+        guard tabs.count > 1 else { return }
+        if number == 9 { return activate(tabs[tabs.count - 1]) }
+        if tabs.indices.contains(number - 1) { activate(tabs[number - 1]) }
+    }
+
+    /// The next tab, or the one before, going round at the ends.
+    public func step(_ by: Int) {
+        guard tabs.count > 1, let i = tabs.firstIndex(where: { $0 === current }) else { return }
+        activate(tabs[(i + by + tabs.count) % tabs.count], forward: by > 0)
+    }
+
+    /// Show another tab. What's being written stays with the one it's for.
+    private func activate(_ next: Tab, forward: Bool? = nil) {
+        guard next !== current else { return }
+        finishDictation()
+        view.prompt.endComposing()
+        let old = current
+        old.draft = view.prompt.string
+        old.selection = view.prompt.selection
+        let isRight = (tabs.firstIndex { $0 === next } ?? 0) > (tabs.firstIndex { $0 === old } ?? 0)
+        current = next
+        uses += 1
+        next.used = uses
+        recalled = nil
+        view.show(next.transcript, forward: forward ?? isRight, animated: isShown)
+        view.prompt.swap(to: next.draft, next.selection)
+        // From here on it's what is in the prompt.
+        next.draft = ""
+        // Answered meanwhile, so what's typed is what comes next.
+        if next.unseen, next.phase == .done, !next.keepsPrompt, trimmed == next.sent { view.prompt.selectAll() }
+        showFooter()
+        if isShown {
+            next.unseen = false
+            onWantPlaceholder()
+        }
+        completion.ask()
+        refresh()
+        showTabs()
+    }
+
+    /// Close the current tab. An agent at work is only stopped if that's
+    /// asked for twice.
+    public func closeTab() {
+        guard isShown else { return }
+        close(current)
+    }
+
+    private static let askToClose = "還在進行中，再按一次 ⌘W 停止並關閉。"
+
+    private func close(_ tab: Tab) {
+        if tab.isWorking, tab.closeAsked == nil {
+            activate(tab)
+            let asked = Date.now
+            tab.closeAsked = asked
+            showFooter()
+            Task { [weak self, weak tab] in
+                try? await Task.sleep(for: .seconds(Motion.confirm))
+                guard let self, let tab, tab.closeAsked == asked else { return }
+                tab.closeAsked = nil
+                if tab === self.current { self.showFooter() }
+            }
+            return
+        }
+        if tab === current {
+            finishDictation(sends: false)
+            view.prompt.endComposing()
+            tab.draft = view.prompt.string
+            tab.selection = view.prompt.selection
+        }
+        giveUp(tab)
+        guard let i = tabs.firstIndex(where: { $0 === tab }) else { return }
+        let isLast = tabs.count == 1
+        if isLast {
+            let next = Tab(tab.owner)
+            tabs.append(next)
+            onFresh(next.id)
+        }
+        // The one to the right takes its place, as in browsers.
+        if tab === current { activate(tabs[i + 1 < tabs.count ? i + 1 : i - 1], forward: i + 1 < tabs.count) }
+        tabs.remove(at: i)
+        if tab.isBlank { onForget(tab.id) } else { closed.append((tab, i)) }
+        if closed.count > Self.mostClosed {
+            let old = closed.removeFirst().tab
+            view.drop(old.transcript)
+            onForget(old.id)
+        }
+        showTabs()
+        if isLast { hide() }
+    }
+
+    /// Stop what goes on in a tab, without waiting for how it ends.
+    private func giveUp(_ tab: Tab) {
+        guard tab.phase == .running else { return }
+        if let session = tab.session { Task { await session.cancel() } }
+        tab.run += 1
+        tab.phase = tab.transcript.hasReply ? .done : .idle
+        tab.session = nil
+        tab.questions = []
+        tab.notice = nil
+        tab.closeAsked = nil
+        tab.isStopping = false
+        if tab.phase == .idle {
+            // Nothing came of it, so it's still wanted.
+            if tab.draft.trimmingCharacters(in: .whitespacesAndNewlines) != tab.sent { tab.returned.insert(tab.sent, at: 0) }
+            tab.transcript.reset()
+        } else {
+            tab.transcript.settle()
+        }
+    }
+
+    /// Bring back the tab that was closed last, where it was.
+    public func reopenTab() {
+        guard isShown, let (tab, index) = closed.popLast() else { return }
+        let blank = current
+        tabs.insert(tab, at: min(index, tabs.count))
+        activate(tab)
+        if blank.isBlank { remove(blank) }
+    }
+
+    /// Take a tab away that nobody needs any more.
+    private func remove(_ tab: Tab) {
+        guard tab !== current, tabs.contains(where: { $0 === tab }) else { return }
+        tabs.removeAll { $0 === tab }
+        view.drop(tab.transcript)
+        onForget(tab.id)
+        showTabs()
+    }
+
+    /// Conversations that were read and won't go on make room.
+    private func clearExpired() {
+        for tab in tabs where tab.phase == .done && !tab.unseen && (tab.isTrial || !goesOn(tab.id)) { clear(tab) }
+    }
+
+    /// Only while the bar is closed, so that no number changes under anyone's
+    /// fingers.
+    private func tidy() {
+        for tab in tabs where tab !== current && tab.isBlank { remove(tab) }
+    }
+
+    private func showTabs(animated: Bool = true) {
+        view.showTabs(tabs.map { TabLook(id: $0.id, title: $0.name, state: $0.state) }, selected: current.id, animated: animated && isShown)
+    }
+
+    /// Something about a tab changed that others can see.
+    private func changed() {
+        if isShown { if tabs.count > 1 { showTabs() } } else { tell() }
+    }
+
+    // MARK: The ball
+
+    private var rows: [BallList.Row] {
+        tabs.filter { !$0.isBlank }.map { tab in
+            let detail: String = switch tab.state {
+            case .waiting: tab.questions.first?.title ?? ""
+            case .working: tab.work.text
+            case .failed: tab.notice?.message ?? ""
+            case .done, .idle: tab.summary
+            }
+            return .init(id: tab.id, title: tab.name, detail: detail.split(whereSeparator: \.isNewline).first.map(String.init) ?? "", state: tab.state)
+        }
+    }
+
+    /// Have the ball say what matters most by now: a question, then what went
+    /// wrong or is done, then what's going on.
+    private func tell() {
+        guard isBall else { return }
+        let working = tabs.filter { $0.isWorking && $0.questions.isEmpty }
+        let ball = view.ball, isOnly = tabs.count == 1
+        // Asked for every bit of text that comes in.
+        if glance != nil, ball.state == .working, ball.workers == working.count, !tabs.contains(where: { !$0.questions.isEmpty }) { return }
+        ball.hasList = tabs.count { !$0.isBlank } > 1
+        let unseen = tabs.filter(\.unseen)
+        let mark: Ball.Mark? = unseen.isEmpty ? nil : unseen.contains(where: \.hasFailed) ? .failed : .done
+        func say(_ state: Ball.State, _ tab: Tab, _ text: String, mark: Ball.Mark? = nil) {
+            spokenFor = tab.id
+            ball.show(state, isOnly ? text : tab.name.prefix(40) + "\n" + text, workers: working.count, mark: mark)
+        }
+
+        if let tab = tabs.first(where: { !$0.questions.isEmpty }), let question = tab.questions.first {
+            return say(.waiting, tab, [question.title, question.detail ?? ""].joined(separator: "\n"), mark: mark)
+        }
+        // While others work, each only gets its moment.
+        let news = working.isEmpty ? unseen : unseen.filter { Date.now.timeIntervalSince($0.ended) < Motion.card }
+        if !news.isEmpty {
+            let failed = news.filter(\.hasFailed)
+            let (state, some, word): (Ball.State, [Tab], String) = failed.isEmpty ? (.done, news, "完成") : (.failed, failed, "失敗")
+            if some.count > 1 {
+                spokenFor = some.last?.id
+                ball.show(state, "\(some.count) 個\(word)", workers: working.count)
+            } else {
+                say(state, some[0], failed.isEmpty ? some[0].summary : some[0].notice?.message ?? "")
+            }
+            if !working.isEmpty, turningOver == nil, let next = news.map(\.ended).min() {
+                let left = Motion.card - Date.now.timeIntervalSince(next)
+                turningOver = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(max(0, left) + 0.05))
+                    guard !Task.isCancelled else { return }
+                    self?.turningOver = nil
+                    self?.tell()
+                }
+            }
+            return
+        }
+        let only = working.count == 1 ? working[0] : nil
+        spokenFor = only?.id ?? current.id
+        let text = only?.work.text ?? (working.isEmpty ? "" : "\(working.count) 個進行中")
+        guard text != ball.text || ball.state != .working || ball.workers != working.count || ball.mark != mark else { return }
+        ball.show(.working, text, isStep: only?.work.isStep ?? false, workers: working.count, mark: mark)
+        glance?.cancel()
+        glance = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Motion.glance))
+            guard !Task.isCancelled else { return }
+            self?.glance = nil
+            self?.tell()
+        }
+    }
+
+    /// There may be nothing left to say.
+    private func settleBall() { needsBall ? tell() : leave() }
 
     // MARK: Sending
 
@@ -254,24 +599,24 @@ public final class BarController: NSObject, NSWindowDelegate {
     private func sendPressed() { view.send.isRunning ? stop() : submit() }
 
     public func submit() {
-        guard phase != .running || canSteer else { return }
+        guard current.phase != .running || current.canSteer else { return }
         if dictation != .off {
             submitAfterDictation = true
             setListening(false)
             return
         }
         recalled = nil
-        if phase == .running { return steer() }
+        if current.phase == .running { return steer() }
         if !trimmed.isEmpty { onSent(trimmed) }
-        send(onSubmit, in: conversation()?.id)
+        send(onSubmit)
     }
 
     static let waitingForAgent = "已送出，agent 做到下一步就會看到。"
 
     /// Tell the agent at work what's in the prompt.
     private func steer() {
-        let text = trimmed
-        guard !text.isEmpty, let session else { return }
+        let text = trimmed, tab = current
+        guard !text.isEmpty, let session = tab.session else { return }
         // Commands are for the start of a turn, and Hark's own would reach the
         // agent as mere words. A path may still come first.
         let first = text.prefix { !$0.isWhitespace }
@@ -279,187 +624,205 @@ public final class BarController: NSObject, NSWindowDelegate {
             return fail("工作進行中不能使用指令。請等這一輪結束，或先停止。")
         }
         onSent(text)
-        steers.append((text, false))
+        tab.steers.append((text, false))
         view.prompt.string = ""
-        if view.footer == .notice { view.showFooter(nil) }
+        dismissNotice()
         refresh()
-        steering = Task { [steering] in
+        tab.steering = Task { [steering = tab.steering] in
             await steering?.value
             await session.steer(text)
         }
-        Task { [weak self] in
+        Task { [weak self, weak tab] in
             try? await Task.sleep(for: .milliseconds(600))
-            guard let self, self.canSteer, self.steers.contains(where: { !$0.isTaken }), self.view.footer == nil else { return }
-            self.showStatus(Self.waitingForAgent)
+            guard let self, let tab, tab.canSteer, tab.steers.contains(where: { !$0.isTaken }), tab.questions.isEmpty, tab.notice == nil else { return }
+            self.showNotice(Self.waitingForAgent, isError: false, in: tab)
         }
     }
 
-    private func steerSettled(_ text: String, taken: Bool) {
-        guard let i = steers.firstIndex(where: { $0.text == text && !$0.isTaken }) else { return }
-        if taken { steers[i].isTaken = true } else { steers.remove(at: i) }
-        if view.notice.message == Self.waitingForAgent, steers.allSatisfy(\.isTaken) { showStatus(nil) }
+    private func steerSettled(_ text: String, taken: Bool, in tab: Tab) {
+        guard let i = tab.steers.firstIndex(where: { $0.text == text && !$0.isTaken }) else { return }
+        if taken { tab.steers[i].isTaken = true } else { tab.steers.remove(at: i) }
+        if tab.notice?.message == Self.waitingForAgent, tab.steers.allSatisfy(\.isTaken) {
+            tab.notice = nil
+            if tab === current { showFooter() }
+        }
     }
 
     /// Run a prompt in some other way than `onSubmit`, this once.
     public func run(_ prompt: String, _ start: (String) throws -> any RunSession) {
-        guard phase != .running, dictation == .off else { return }
+        guard dictation == .off else { return }
+        if current.phase == .running { add(Tab(nil)) }
         view.prompt.string = prompt
-        send(start)
+        send(start, isTrial: true)
     }
 
-    private func send(_ start: (String) throws -> any RunSession, in conversation: String? = nil) {
+    private func send(_ start: (String) throws -> any RunSession, isTrial: Bool = false) {
         guard !trimmed.isEmpty else { return }
-        let text = trimmed
-        owner = conversation
-        if let owner { replies[owner] = nil }
-        questions = []
-        view.showFooter(nil)
+        let text = trimmed, tab = current
+        tab.isTrial = isTrial
+        tab.questions = []
+        tab.notice = nil
+        tab.unseen = false
+        showFooter()
         view.resetReply()
+        // Before it starts, as the app may know a better one.
+        tab.earlierTitle = tab.title
+        if tab.title == nil || isTrial || !goesOn(tab.id) { tab.title = Tab.title(of: text) }
         do {
             let session = try start(text)
-            sent = text
-            self.session = session
-            phase = .running
-            keepsPrompt = false
-            isStopping = false
-            isSteerable = false
-            steers = []
-            steering = nil
-            work = LatestWork()
-            view.ball.show(.working)
+            tab.sent = text
+            tab.session = session
+            tab.phase = .running
+            tab.keepsPrompt = false
+            tab.isStopping = false
+            tab.isSteerable = false
+            tab.hasFailed = false
+            tab.steers = []
+            tab.steering = nil
+            tab.work = LatestWork()
+            tab.summary = ""
+            tab.run += 1
+            let run = tab.run
+            uses += 1
+            tab.used = uses
             refresh()
-            following = Task { [weak self] in
+            showTabs()
+            Task { [weak self] in
                 var last: RunEvent?
                 for await event in session.events {
-                    self?.handle(event)
+                    self?.handle(event, in: tab, run)
                     last = event
                 }
                 if case .finished? = last { return }
                 if case .failed? = last { return }
                 // The source went away without saying how it ended.
-                self?.handle(.finished)
+                self?.handle(.finished, in: tab, run)
             }
         } catch {
-            fail(error.localizedDescription)
+            tab.title = tab.earlierTitle
+            fail(error.localizedDescription, in: tab)
         }
     }
 
     public func stop() {
-        guard phase == .running, let session else { return }
-        isStopping = true
+        let tab = current
+        guard tab.phase == .running, let session = tab.session else { return }
+        tab.isStopping = true
         submitAfterDictation = false
         setListening(false)
         refresh()
         Task { await session.cancel() }
     }
 
-    private func handle(_ event: RunEvent) {
-        guard phase == .running else { return }
-        work.add(event)
-        sayWork()
+    /// What's in the prompt of a tab, whether or not it's on show.
+    private func prompt(of tab: Tab) -> String { tab === current ? view.prompt.string : tab.draft }
+    private func trimmed(_ tab: Tab) -> String { prompt(of: tab).trimmingCharacters(in: .whitespacesAndNewlines) }
+    private func setPrompt(_ text: String, of tab: Tab) {
+        if tab === current { view.prompt.string = text } else { (tab.draft, tab.selection) = (text, NSRange(location: text.utf16.count, length: 0)) }
+    }
+    private func isWriting(in tab: Tab) -> Bool { !trimmed(tab).isEmpty || tab === current && dictation != .off }
+
+    private func handle(_ event: RunEvent, in tab: Tab, _ run: Int) {
+        // It may have been closed meanwhile.
+        guard tab.run == run, tab.phase == .running else { return }
+        let isCurrent = tab === current, isVisible = isCurrent && isShown
+        tab.work.add(event)
         defer {
             // Hidden, it's asked at the next showing.
-            if phase != .running, isShown { onWantPlaceholder() }
+            if tab.phase != .running, isVisible, isShown { onWantPlaceholder() }
+            changed()
         }
         switch event {
         case .text, .rewriteLine, .activity:
-            view.transcript.add(event)
-            if let owner { replies[owner, default: []].append(event) }
+            tab.transcript.add(event)
         case .permission(let request):
-            questions.append(request)
-            showQuestion()
-            if !isShown, !isBall { onHiddenEvent(.permission(prompt: sent, title: request.title)) }
+            tab.questions.append(request)
+            if isCurrent { showFooter() }
+            if !isShown, !isBall { onHiddenEvent(.permission(prompt: tab.sent, title: request.title), tab.id) }
+            if isShown, !isCurrent { announce("\(tab.name)，\(TabState.waiting.name)") }
         case .permissionWithdrawn(let id):
-            questions.removeAll { $0.id == id }
-            showQuestion()
+            tab.questions.removeAll { $0.id == id }
+            if isCurrent { showFooter() }
         case .steerable:
             // Make room for what's to be said next.
-            isSteerable = true
-            if trimmed == sent { view.prompt.string = "" }
-            refresh()
+            tab.isSteerable = true
+            if trimmed(tab) == tab.sent { setPrompt("", of: tab) }
+            if isCurrent { refresh() }
         case .steered(let text):
-            steerSettled(text, taken: true)
-            view.transcript.add(event)
-            if let owner { replies[owner, default: []].append(event) }
+            steerSettled(text, taken: true, in: tab)
+            tab.transcript.add(event)
         case .steerRefused(let text, let message):
-            steerSettled(text, taken: false)
-            returned.append(text)
-            refresh()
-            fail(message)
+            steerSettled(text, taken: false, in: tab)
+            tab.returned.append(text)
+            if isCurrent { refresh() }
+            fail(message, in: tab)
         case .finished:
-            let isUndone = isStopping && !view.transcript.hasReply
-            if isUndone, isSteerable {
-                returned += [sent] + steers.map(\.text)
+            let isUndone = tab.isStopping && !tab.transcript.hasReply
+            if isUndone, tab.isSteerable {
+                tab.returned += [tab.sent] + tab.steers.map(\.text)
             } else {
-                returnSteers()
+                returnSteers(of: tab)
             }
-            ended()
+            tab.summary = MarkdownStyle.summary(tab.transcript.lastReply)
+            ended(tab)
             if isUndone {
                 // Stopped before anything came of it: back to editing.
-                phase = .idle
-                if !view.transcript.isEmpty {
-                    view.resetReply()
-                    if let owner { replies[owner] = nil }
-                }
-                if isBall { leave() }
-            } else if view.transcript.isEmpty {
+                tab.phase = .idle
+                tab.title = tab.earlierTitle
+                if !tab.transcript.isEmpty { resetReply(of: tab) }
+                if isBall { settleBall() }
+            } else if tab.transcript.isEmpty {
                 // Handed over to a terminal, or nothing to say.
-                clearRun()
+                clear(tab)
                 if isBall {
-                    leave()
-                } else if trimmed.isEmpty, dictation == .off {
-                    hide()
+                    settleBall()
+                } else if isVisible {
+                    if !isWriting(in: tab) { hide() }
+                } else if tab.isBlank {
+                    remove(tab)
                 }
-            } else if isBall {
-                unseen = true
-                let reply = MarkdownStyle.summary(view.transcript.lastReply)
-                view.ball.show(.done, reply)
-                announce(reply)
-            } else if isShown {
+            } else if isVisible {
                 // Anything else is what comes next, and typing on mustn't
                 // replace it.
-                if trimmed == sent { view.prompt.selectAll() }
-                announce(view.transcript.plainText)
+                if trimmed == tab.sent { view.prompt.selectAll() }
+                announce(tab.transcript.plainText)
             } else {
-                unseen = true
-                onHiddenEvent(.finished(prompt: sent, reply: view.transcript.plainText))
+                tab.unseen = true
+                if isBall {
+                    announce(tab.summary)
+                } else if isShown {
+                    announce("\(tab.name)，\(TabState.done.name)")
+                } else {
+                    onHiddenEvent(.finished(prompt: tab.sent, reply: tab.transcript.plainText), tab.id)
+                }
             }
         case .failed(let message):
-            returnSteers()
-            if isSteerable, returned.isEmpty, trimmed.isEmpty, dictation == .off { returned = [sent] }
-            ended()
-            keepsPrompt = true
-            fail(message)
-            view.ball.show(.failed, message)
-            if isBall { announce(message) }
-            if !isShown { unseen = true }
-            if !isShown, !isBall {
-                onHiddenEvent(.failed(prompt: sent, message: message))
+            returnSteers(of: tab)
+            if tab.isSteerable, tab.returned.isEmpty, !isWriting(in: tab) { tab.returned = [tab.sent] }
+            ended(tab)
+            tab.keepsPrompt = true
+            tab.hasFailed = true
+            fail(message, in: tab)
+            if !isVisible { tab.unseen = true }
+            if isBall {
+                announce(message)
+            } else if isShown, !isCurrent {
+                announce("\(tab.name)，\(TabState.failed.name)")
+            } else if !isShown {
+                onHiddenEvent(.failed(prompt: tab.sent, message: message), tab.id)
             }
-        }
-    }
-
-    /// Have the ball say what the agent is doing by now.
-    private func sayWork() {
-        guard isBall, phase == .running, questions.isEmpty, glance == nil else { return }
-        let text = work.text
-        guard text != view.ball.text else { return }
-        view.ball.show(.working, text, isStep: work.isStep)
-        glance = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(Motion.glance))
-            self?.glance = nil
-            self?.sayWork()
         }
     }
 
     /// The run is over, and the agent never took these.
-    private func returnSteers() { returned += steers.filter { !$0.isTaken }.map(\.text) }
+    private func returnSteers(of tab: Tab) { tab.returned += tab.steers.filter { !$0.isTaken }.map(\.text) }
 
     /// Before whatever is being written by now.
     private func putReturnedBack() {
-        guard !returned.isEmpty, phase != .running || canSteer, dictation == .off, !view.prompt.isComposing else { return }
-        let texts = returned + (trimmed.isEmpty ? [] : [view.prompt.string])
-        returned = []
+        let tab = current
+        guard !tab.returned.isEmpty, tab.phase != .running || tab.canSteer, dictation == .off, !view.prompt.isComposing else { return }
+        let texts = tab.returned + (trimmed.isEmpty ? [] : [view.prompt.string])
+        tab.returned = []
         view.prompt.string = texts.joined(separator: "\n")
     }
 
@@ -469,58 +832,95 @@ public final class BarController: NSObject, NSWindowDelegate {
         ])
     }
 
-    private func ended() {
-        phase = .done
-        session = nil
-        questions = []
-        view.transcript.settle()
-        view.showFooter(nil)
+    private func ended(_ tab: Tab) {
+        tab.phase = .done
+        tab.session = nil
+        tab.questions = []
+        tab.notice = nil
+        tab.closeAsked = nil
+        tab.ended = .now
+        tab.transcript.settle()
+        guard tab === current else { return }
+        showFooter()
         refresh()
     }
 
-    private func fail(_ message: String) {
-        // Never in place of a question: it would still be waiting, unseen.
-        guard questions.isEmpty else { return }
-        view.notice.show(message, isError: true)
-        view.showFooter(.notice)
-    }
+    // MARK: Under the reply
 
-    /// Get ready for a new prompt. The last reply stays, or comes back, if
-    /// the prompt would go on from it.
-    private func turnToConversation() {
-        guard phase != .running else { return }
-        let next = conversation()
-        if let next, !next.goesOn { replies[next.id] = nil }
-        let reply = next.flatMap { replies[$0.id] }
-        if phase == .done {
-            if reply != nil, owner == next?.id {
-                putPromptAway()
-                view.showFooter(nil)
-                return refresh()
+    /// What the current tab has there: a question before anything else, as the
+    /// agent waits for it.
+    private func showFooter() {
+        let tab = current
+        if tab.closeAsked != nil {
+            // Only for a moment, so the question comes back by itself.
+            view.notice.show(Self.askToClose, isError: false)
+            view.showFooter(.notice)
+        } else if let first = tab.questions.first {
+            if view.permission.request?.id != first.id || view.footer != .permission || asker != tab.id {
+                view.permission.show(first)
+                questionShown = .now
+                asker = tab.id
             }
-            clearRun()
+            view.showFooter(.permission)
+        } else if let notice = tab.notice {
+            view.notice.show(notice.message, isError: notice.isError)
+            view.showFooter(.notice)
+        } else {
+            view.showFooter(nil)
         }
-        guard let next, let reply else { return }
-        owner = next.id
-        phase = .done
-        view.restoreReply(reply)
+    }
+
+    private func showNotice(_ message: String, isError: Bool, in tab: Tab) {
+        tab.notice = (message, isError)
+        if tab === current { showFooter() }
+    }
+
+    private func dismissNotice() {
+        guard current.notice != nil || current.closeAsked != nil else { return }
+        current.notice = nil
+        current.closeAsked = nil
+        showFooter()
+    }
+
+    private func fail(_ message: String, in tab: Tab? = nil) {
+        let tab = tab ?? current
+        // Never in place of a question: it would still be waiting, unseen.
+        guard tab.questions.isEmpty else { return }
+        showNotice(message, isError: true, in: tab)
+    }
+
+    /// Get ready for a new prompt. The last reply stays if the prompt would go
+    /// on from it.
+    private func turnToConversation() {
+        let tab = current
+        guard tab.phase == .done else { return }
+        guard !tab.isTrial, !tab.transcript.isEmpty, goesOn(tab.id) else { return clear(tab) }
+        putPromptAway(of: tab)
+        tab.notice = nil
+        showFooter()
         refresh()
     }
 
-    private func putPromptAway() {
-        if !keepsPrompt, trimmed == sent { view.prompt.string = "" }
-        keepsPrompt = false
+    private func putPromptAway(of tab: Tab) {
+        if !tab.keepsPrompt, trimmed(tab) == tab.sent { setPrompt("", of: tab) }
+        tab.keepsPrompt = false
         // The same words typed again are a new prompt.
-        sent = ""
+        tab.sent = ""
     }
 
-    /// Back to a bar without a reply, and without the prompt that led to it.
+    private func resetReply(of tab: Tab) { tab === current ? view.resetReply() : tab.transcript.reset() }
+
+    /// Back to a tab without a reply, and without the prompt that led to it.
     /// Anything else in there is something the user still wants.
-    private func clearRun() {
-        putPromptAway()
-        phase = .idle
-        view.showFooter(nil)
-        view.resetReply()
+    private func clear(_ tab: Tab) {
+        putPromptAway(of: tab)
+        tab.phase = .idle
+        tab.notice = nil
+        tab.isTrial = false
+        tab.title = nil
+        resetReply(of: tab)
+        guard tab === current else { return }
+        showFooter()
         refresh()
     }
 
@@ -530,14 +930,17 @@ public final class BarController: NSObject, NSWindowDelegate {
         showPlaceholder()
     }
 
-    private func showPlaceholder() { view.prompt.placeholder = canSteer ? "補充或更正…" : usualPlaceholder }
+    private func showPlaceholder() {
+        view.prompt.placeholder = !current.canSteer ? usualPlaceholder
+            : tabs.count > 1 ? "補充或更正「\(current.name.prefix(16))」…" : "補充或更正…"
+    }
 
     // MARK: History
 
     /// Put an older or newer prompt in place of this one. Past the newest is
     /// whatever was being written.
     private func recall(older: Bool) -> Bool {
-        guard phase != .running, dictation == .off else { return false }
+        guard current.phase != .running, dictation == .off else { return false }
         let prompts = history(), current = view.prompt.string
         // Once edited, a recalled prompt is a new one.
         let place = recalled?.shown == current ? recalled : nil
@@ -565,53 +968,44 @@ public final class BarController: NSObject, NSWindowDelegate {
 
     /// Nothing runs for it, so the bar is ready for a prompt right away.
     private func choose(_ command: String, _ choice: String) {
-        guard phase != .running, dictation == .off else { return }
-        let reply = onChoose(command, choice)
+        guard current.phase != .running, dictation == .off else { return }
         recalled = nil
         view.prompt.string = ""
-        clearRun()
-        if let id = conversation()?.id { replies[id] = reply.isEmpty ? nil : reply }
+        clear(current)
+        let reply = onChoose(command, choice)
+        if !reply.isEmpty {
+            current.phase = .done
+            view.restoreReply(reply)
+            current.summary = MarkdownStyle.summary(current.transcript.lastReply)
+        }
         turnToConversation()
+        refresh()
+        showTabs()
         onWantPlaceholder()
     }
 
     // MARK: Permission
 
-    private func showQuestion() {
-        view.ball.show(
-            questions.isEmpty ? .working : .waiting,
-            questions.first.map { [$0.title, $0.detail ?? ""].joined(separator: "\n") } ?? work.text,
-            isStep: work.isStep
-        )
-        if let first = questions.first {
-            if view.permission.request?.id != first.id || view.footer != .permission {
-                view.permission.show(first)
-                questionShown = .now
-            }
-            view.showFooter(.permission)
-        } else {
-            view.showFooter(nil)
-        }
-    }
-
     private func answer(_ request: PermissionRequest.ID, _ option: PermissionOption.ID) {
-        guard let session, questions.first?.id == request, Date.now.timeIntervalSince(questionShown) >= readingTime else { return }
-        questions.removeFirst()
+        let tab = current
+        guard let session = tab.session, tab.questions.first?.id == request, Date.now.timeIntervalSince(questionShown) >= readingTime else { return }
+        tab.questions.removeFirst()
         Task { await session.respond(to: request, with: option) }
-        showQuestion()
+        showFooter()
+        changed()
     }
 
     // MARK: Dictation
 
     public func setListening(_ on: Bool) {
         if on {
-            guard dictation != .listening, phase != .running || canSteer else { return }
+            guard dictation != .listening, current.phase != .running || current.canSteer else { return }
             // Still waiting for the last words of the one before: keep what
             // there is and go on after it.
             if dictation == .settling { view.prompt.endDictation() }
             // Speaking after a reply starts a new prompt, as typing does.
             turnToConversation()
-            if view.footer == .notice { view.showFooter(nil) }
+            dismissNotice()
             dictation = .listening
             connecting = false
             submitAfterDictation = false
@@ -654,14 +1048,26 @@ public final class BarController: NSObject, NSWindowDelegate {
         submitAfterDictation = false
     }
 
+    /// Going elsewhere: what was heard so far stays, and is sent if that was
+    /// already asked for.
+    private func finishDictation(sends: Bool = true) {
+        guard dictation != .off else { return }
+        let wasListening = isListening, submits = submitAfterDictation && sends
+        dictation = .off
+        submitAfterDictation = false
+        view.prompt.endDictation()
+        if wasListening { onListen(false) }
+        if submits { submit() }
+    }
+
     /// Show an error that isn't about a run, such as a missing microphone.
     public func showError(_ message: String) { fail(message) }
 
     /// A prompt that seemed to be on its way didn't make it after all. Bring
     /// it back, unless the bar is being used for something else by now.
     public func giveBack(_ prompt: String, because message: String) {
-        guard phase != .running, dictation == .off, trimmed.isEmpty else { return }
-        clearRun()
+        guard current.phase != .running, dictation == .off, trimmed.isEmpty else { return }
+        clear(current)
         view.prompt.string = prompt
         refresh()
         show()
@@ -670,36 +1076,42 @@ public final class BarController: NSObject, NSWindowDelegate {
 
     /// Say what's being waited for; nil takes it away again.
     public func showStatus(_ message: String?) {
-        guard questions.isEmpty else { return }
+        guard current.questions.isEmpty else { return }
         if let message {
-            view.notice.show(message, isError: false)
-            view.showFooter(.notice)
-        } else if view.footer == .notice, !view.notice.isError {
-            view.showFooter(nil)
+            showNotice(message, isError: false, in: current)
+        } else if current.notice?.isError == false {
+            current.notice = nil
+            showFooter()
+        }
+    }
+
+    /// Say something worth knowing in passing.
+    public func mention(_ message: String, in tab: Int) {
+        guard let tab = tabs.first(where: { $0.id == tab }), tab.questions.isEmpty, tab.notice == nil else { return }
+        showNotice(message, isError: false, in: tab)
+        Task { [weak self, weak tab] in
+            try? await Task.sleep(for: .seconds(4))
+            guard let self, let tab, tab.notice?.message == message else { return }
+            tab.notice = nil
+            if tab === self.current { self.showFooter() }
         }
     }
 
     private func edited() {
         // Typing takes over from dictation: what was heard so far stays, and
         // nothing more is put in.
-        if dictation != .off {
-            let wasListening = isListening
-            dictation = .off
-            submitAfterDictation = false
-            view.prompt.endDictation()
-            if wasListening { onListen(false) }
-        }
-        if view.footer == .notice { view.showFooter(nil) }
+        finishDictation(sends: false)
+        dismissNotice()
         refresh()
     }
 
     private func refresh() {
         putReturnedBack()
         showPlaceholder()
-        let isLocked = phase == .running && !canSteer
+        let isLocked = current.phase == .running && !current.canSteer
         // With something to say, the button says it; ⌘. still stops.
-        view.send.isRunning = phase == .running && (isLocked || trimmed.isEmpty)
-        view.send.isEnabled = phase == .running || !trimmed.isEmpty
+        view.send.isRunning = current.phase == .running && (isLocked || trimmed.isEmpty)
+        view.send.isEnabled = current.phase == .running || !trimmed.isEmpty
         view.mic.isEnabled = !isLocked && dictation != .settling
         view.mic.isListening = dictation == .listening
         view.mic.isConnecting = dictation == .listening && connecting
@@ -711,11 +1123,15 @@ public final class BarController: NSObject, NSWindowDelegate {
     // MARK: For the demo build
 
     public var frame: NSRect { panel.frame }
-    public var question: PermissionRequest? { questions.first }
-    public func allow() { if let q = questions.first, let o = view.permission.primary { answer(q.id, o.id) } }
+    public var question: PermissionRequest? { current.questions.first }
+    public func allow() { if let q = current.questions.first, let o = view.permission.primary { answer(q.id, o.id) } }
     public var contents: String { [view.transcript.plainText, view.footer == .notice ? view.notice.message : ""].joined(separator: "\n") }
     public var ballText: String { view.ball.text }
     public func hover(_ on: Bool) { view.ball.hover(on) }
+    public func list(_ on: Bool) { on ? view.ball.openList() : view.ball.closeList() }
+    public var names: [String] { tabs.map(\.name) }
+    public var states: [String] { tabs.map(\.state.name) }
+    public func hint(_ on: Bool) { view.strip.showsNumbers = on }
     public func press(_ key: Selector) { view.prompt.press(key) }
     public func type(_ s: String) {
         view.prompt.type(s)

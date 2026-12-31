@@ -115,6 +115,26 @@ final class PromptView: NSView, NSTextViewDelegate {
     func focus() { window?.makeFirstResponder(text) }
     func selectAll() { text.selectAll(nil) }
 
+    /// Settle for what an input method has so far.
+    func endComposing() {
+        guard text.hasMarkedText() else { return }
+        text.unmarkText()
+        text.inputContext?.discardMarkedText()
+    }
+
+    /// Put another text in place of this one, with the caret where it was.
+    func swap(to string: String, _ selection: NSRange) {
+        if !Motion.reduced, window?.isVisible == true, string != self.string || string.isEmpty {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = Motion.swap
+            text.wantsLayer = true
+            text.layer?.add(fade, forKey: "swap")
+        }
+        self.string = string
+        if NSMaxRange(selection) <= string.utf16.count { self.selection = selection }
+    }
+
     /// As if `string` had just been typed.
     func type(_ string: String) {
         self.string = string

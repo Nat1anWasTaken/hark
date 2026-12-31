@@ -227,7 +227,7 @@ private let resume = Command(name: "resume", hint: "search", origin: "Hark", cho
     let t = try Typist([resume, Command(name: "review")])
     var picked: [String] = []
     t.bar.onChoose = { picked += [$0, $1]; return [.text("last reply")] }
-    t.bar.conversation = { ("a", !picked.isEmpty) }
+    t.bar.goesOn = { _ in !picked.isEmpty }
     t.type("/res")
     t.press(enter)
     #expect(t.prompt.string == "/resume " && t.shown == ["1", "2", "3"] && t.prompt.ghost == "search")

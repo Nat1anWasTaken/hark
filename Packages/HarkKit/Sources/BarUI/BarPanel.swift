@@ -4,6 +4,8 @@ import AppKit
 /// app you came from stays in front.
 final class BarPanel: NSPanel {
     var onKeyEquivalent: (NSEvent) -> Bool = { _ in false }
+    /// Which modifier keys are down by now.
+    var onFlags: (NSEvent.ModifierFlags) -> Void = { _ in }
     /// Off while there's nothing to type into.
     var takesKeys = true
 
@@ -40,6 +42,13 @@ final class BarPanel: NSPanel {
         other.alphaValue = 0
         other.makeKeyAndOrderFront(nil)
         other.orderOut(nil)
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .flagsChanged { onFlags(event.modifierFlags) }
+        // ⌃⇥ may come as an ordinary key, and the text would take it.
+        if event.type == .keyDown, event.keyCode == 48, event.modifierFlags.contains(.control), onKeyEquivalent(event) { return }
+        super.sendEvent(event)
     }
 
     /// The empty margin may reach past the edges of the screen.

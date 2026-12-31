@@ -3,16 +3,17 @@ import UserNotifications
 
 /// Tells you about a run while the bar is hidden. Clicking brings it back.
 final class Notifier: NSObject, UNUserNotificationCenterDelegate {
-    private let open: () -> Void
+    private let open: (_ tab: Int?) -> Void
     private var center: UNUserNotificationCenter { .current() }
 
-    init(open: @escaping () -> Void) {
+    init(open: @escaping (_ tab: Int?) -> Void) {
         self.open = open
         super.init()
         center.delegate = self
     }
 
-    func post(_ event: BarController.HiddenEvent) {
+    /// - Parameter tab: a later event in the same one takes the place of this.
+    func post(_ event: BarController.HiddenEvent, _ tab: Int) {
         let c = UNMutableNotificationContent()
         switch event {
         case .finished(let prompt, let reply):
@@ -26,7 +27,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             c.body = title
             c.sound = .default
         }
-        let request = UNNotificationRequest(identifier: "run", content: c, trigger: nil)
+        let request = UNNotificationRequest(identifier: String(tab), content: c, trigger: nil)
         Task {
             // Asked the first time there is something to say, not at launch.
             guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
@@ -34,16 +35,13 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    /// The bar is on screen, so there's nothing left to tell.
-    func clear() { center.removeDeliveredNotifications(withIdentifiers: ["run"]) }
-
     private static func line(_ s: String) -> String {
         String((s.split(whereSeparator: \.isNewline).first ?? "").prefix(120))
     }
 
-    private func reopen() { open() }
+    private func reopen(_ tab: Int?) { open(tab) }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        await reopen()
+        await reopen(Int(response.notification.request.identifier))
     }
 }

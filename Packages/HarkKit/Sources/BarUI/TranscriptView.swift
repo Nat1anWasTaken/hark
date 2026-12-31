@@ -151,6 +151,8 @@ final class TranscriptView: NSView {
     private var follows = true
     /// A reply from before is there at its end, without scrolling to it.
     private var jumps = false
+    /// So is what came in while nobody was looking.
+    private var catchesUp = false
     private(set) var contentHeight: CGFloat = 0
     /// Height the visible part is heading for; the bar may still be growing.
     var targetHeight: CGFloat = 0
@@ -233,7 +235,8 @@ final class TranscriptView: NSView {
         didSet {
             guard isPaused != oldValue else { return }
             rows.values.forEach { $0.isPaused = isPaused }
-            if !isPaused { flush() }
+            // What came in meanwhile is there, without scrolling through it.
+            if !isPaused { catchesUp = !buffer.isEmpty; flush() }
         }
     }
 
@@ -368,13 +371,14 @@ final class TranscriptView: NSView {
         if follows {
             offset.target = max(0, contentHeight - targetHeight)
             if !offset.settled || offset.value != offset.target {
-                if Motion.reduced || jumps { offset.snap() } else { offset.step(dt) }
+                if Motion.reduced || jumps || catchesUp { offset.snap() } else { offset.step(dt) }
                 scroll.contentView.scroll(to: NSPoint(x: 0, y: offset.value))
                 scroll.reflectScrolledClipView(scroll.contentView)
                 updateMask()
                 moving = moving || !offset.settled
             }
         }
+        if buffer.isEmpty { catchesUp = false }
         return moving
     }
 

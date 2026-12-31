@@ -37,6 +37,9 @@ enum Motion {
     /// Each frame costs the window server a redraw of the glass around them.
     static let calm = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
 
+    /// For the few moments when something on the ball changes places.
+    static let smooth = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+
     /// How long the ball says one thing before the next, so that it can be read.
     static let glance: TimeInterval = 0.8
 
@@ -44,6 +47,20 @@ enum Motion {
     static let surge: TimeInterval = 1.5
     /// How much wider it gets under the pointer.
     static let swell: CGFloat = 6
+
+    /// How long the ball says what one agent did while others still work.
+    static let card: TimeInterval = 8
+    /// How long the pointer rests on the ball before it lists what there is,
+    /// and how long the list waits for it to come back.
+    static let dwell: TimeInterval = 0.12
+    static let linger: TimeInterval = 0.18
+    /// How long ⌘ is held before the tabs show their numbers, so that the
+    /// usual shortcuts don't make them flicker.
+    static let hint: TimeInterval = 0.25
+    /// How far a reply comes from, or goes, when another takes its place.
+    static let shift: CGFloat = 28
+    /// How long ⌘W may be pressed again to mean it.
+    static let confirm: TimeInterval = 3
 
     static var reduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
@@ -86,14 +103,116 @@ enum Motion {
         CATransaction.commit()
     }
 
+    /// Bring something to where it's been put from `distance` away. Each one
+    /// adds to those still going on, so changing course halfway is smooth: no
+    /// speed is lost, and nothing has to be read back from the screen.
+    static func glide(_ layer: CALayer?, _ path: String, by distance: CGFloat) {
+        guard !reduced, abs(distance) > 0.5, let layer else { return }
+        let a = CASpringAnimation(perceptualDuration: 0.32, bounce: 0.16)
+        a.keyPath = path
+        a.isAdditive = true
+        a.fromValue = distance
+        a.toValue = 0
+        a.duration = a.settlingDuration
+        layer.add(a, forKey: nil)
+    }
+
+    /// Scaled about the middle; a view's layer is anchored at its corner.
+    static func scaled(_ s: CGFloat, in b: CGRect) -> CATransform3D {
+        let toCentre = CATransform3DMakeTranslation(-b.midX, -b.midY, 0)
+        let scale = CATransform3DConcat(toCentre, CATransform3DMakeScale(s, s, 1))
+        return CATransform3DConcat(scale, CATransform3DMakeTranslation(b.midX, b.midY, 0))
+    }
+
+    /// Something small changed what it says.
+    static func pop(_ view: NSView) {
+        guard !reduced, view.window?.isVisible == true, let layer = view.layer else { return }
+        let a = CASpringAnimation(perceptualDuration: 0.34, bounce: 0.45)
+        a.keyPath = "sublayerTransform"
+        a.fromValue = scaled(0.5, in: view.bounds)
+        a.toValue = CATransform3DIdentity
+        a.duration = a.settlingDuration
+        layer.add(a, forKey: "pop")
+    }
+
+    /// Something new takes its place among others.
+    static func growIn(_ view: NSView) {
+        guard view.window?.isVisible == true, let layer = view.layer else { return }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.duration = swap
+        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer.add(fade, forKey: "grow.fade")
+        guard !reduced else { return }
+        let a = CASpringAnimation(perceptualDuration: 0.34, bounce: 0.28)
+        a.keyPath = "sublayerTransform"
+        a.fromValue = scaled(0.7, in: view.bounds)
+        a.toValue = CATransform3DIdentity
+        a.duration = a.settlingDuration
+        layer.add(a, forKey: "grow")
+    }
+
+    /// And leaves it again, for good.
+    static func shrinkAway(_ view: NSView, then: @escaping @MainActor () -> Void) {
+        fade(view, in: false, then: then)
+        guard !reduced, let layer = view.layer else { return }
+        let a = CABasicAnimation(keyPath: "sublayerTransform")
+        a.toValue = scaled(0.8, in: view.bounds)
+        a.duration = 0.1
+        a.fillMode = .forwards
+        a.isRemovedOnCompletion = false
+        layer.add(a, forKey: "shrink")
+    }
+
+    /// Move a view aside and fade it out, or bring it in from there. Only
+    /// what's on the screen changes, so the view can be used again.
+    static func pass(_ view: NSView, in entering: Bool, from distance: CGFloat, then: (@MainActor () -> Void)? = nil) {
+        guard view.window?.isVisible == true, let layer = view.layer else { then?(); return }
+        let opacity = layer.animation(forKey: "pass") == nil ? (entering ? 0 : 1) : layer.presentation()?.opacity ?? 1
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = opacity
+        fade.toValue = entering ? 1 : 0
+        fade.duration = entering ? 0.2 : 0.12
+        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        fade.fillMode = .forwards
+        fade.isRemovedOnCompletion = entering
+        CATransaction.begin()
+        if let then { CATransaction.setCompletionBlock { MainActor.assumeIsolated { then() } } }
+        layer.add(fade, forKey: "pass")
+        CATransaction.commit()
+        guard !reduced else { return }
+        if entering {
+            layer.removeAnimation(forKey: "pass.away")
+            glide(layer, "transform.translation.x", by: distance)
+        } else {
+            let away = CABasicAnimation(keyPath: "transform.translation.x")
+            away.fromValue = 0
+            away.toValue = distance
+            away.isAdditive = true
+            away.duration = 0.16
+            away.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            away.fillMode = .forwards
+            away.isRemovedOnCompletion = false
+            layer.add(away, forKey: "pass.away")
+        }
+    }
+
+    /// It's out of the way: forget how it got there.
+    static func passed(_ view: NSView) {
+        view.layer?.removeAnimation(forKey: "pass")
+        view.layer?.removeAnimation(forKey: "pass.away")
+    }
+
     /// Fade a view's layer in while it rises into place.
-    static func enter(_ view: NSView) {
+    static func enter(_ view: NSView, after delay: TimeInterval = 0) {
         view.wantsLayer = true
         guard let layer = view.layer else { return }
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = 0
         fade.duration = rowFade
         fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        let begin = delay == 0 ? 0 : layer.convertTime(CACurrentMediaTime(), from: nil) + delay
+        (fade.beginTime, fade.fillMode) = (begin, .backwards)
         layer.add(fade, forKey: "enter.fade")
         guard !reduced else { return }
         let rise = CASpringAnimation(perceptualDuration: 0.34, bounce: 0)
@@ -102,6 +221,7 @@ enum Motion {
         rise.fromValue = rowRise
         rise.toValue = 0
         rise.duration = rise.settlingDuration
+        (rise.beginTime, rise.fillMode) = (begin, .backwards)
         layer.add(rise, forKey: "enter.rise")
     }
 }

@@ -11,14 +11,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let model = SettingsModel()
     private lazy var settingsWindow = SettingsWindow(model)
     private lazy var dictation = Dictation(bar) { [model] in model.settings }
-    private lazy var notifier = Notifier { [bar] in bar.show() }
+    private lazy var notifier = Notifier { [bar] in bar.show(tab: $0) }
     private let agents = Agents()
     private var statusItem: NSStatusItem?
-    /// The run whose processes are ours to stop when Hark quits.
-    private var running: (session: any RunSession, abandon: () -> Void)?
-    /// From the shortcut that opened the bar; nil is the default.
-    private var profile: String?
-    private var profileID: String { profile ?? model.settings.defaultProfile }
+    /// The last run of each tab, whose processes are ours to stop when Hark
+    /// quits, and the folder it works in.
+    private var running: [Int: (session: any RunSession, abandon: () -> Void, folder: String)] = [:]
+    /// Whose agent gets what's in the bar.
+    private var profileID: String { bar.owner ?? model.settings.defaultProfile }
     /// A press that may yet turn into a hold.
     private var closing: DispatchWorkItem?
     /// Finding out what an empty prompt says.
@@ -63,20 +63,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         bar.onChoose = { [weak self] _, choice in
             guard let self, let profile = try? self.model.profiles.load(self.profileID) else { return [] }
-            return self.agents.goBack(to: choice, self.profileID, profile)
+            let (events, title) = self.agents.goBack(to: choice, in: self.bar.tab, self.profileID, profile)
+            self.bar.rename(title)
+            return events
         }
         model.onHistoryCleared = { [agents] in agents.forgetPast() }
-        bar.conversation = { [weak self] in
-            guard let self else { return nil }
-            let id = self.profileID
-            let profile = try? self.model.profiles.load(id)
-            return (id, profile.map { self.agents.goesOn(id, $0) } ?? false)
+        bar.goesOn = { [weak self] tab in
+            // Only the current tab may lack an owner, before it's ever opened.
+            guard let self, let id = self.bar.owner(of: tab) ?? (tab == self.bar.tab ? self.profileID : nil),
+                  let profile = try? self.model.profiles.load(id) else { return false }
+            return self.agents.goesOn(tab, id, profile)
         }
+        bar.onFresh = { [weak self] tab in
+            guard let self, let id = self.bar.owner(of: tab) ?? Optional(self.profileID), let profile = try? self.model.profiles.load(id) else { return }
+            self.agents.startOver(tab, id, profile)
+        }
+        bar.onForget = { [weak self] in self?.forget($0) }
+        agents.isOpen = { [bar] in bar.isOpen($0) }
+        agents.onTitle = { [bar] in bar.rename(tab: $0, $1) }
         bar.onWantPlaceholder = { [weak self] in self?.offerPlaceholder() }
         bar.onSent = { [model] in model.history.add($0) }
         bar.history = { [model] in model.history.prompts }
         bar.onListen = { [weak self] in self?.dictation.set($0) }
-        bar.onHiddenEvent = { [weak self] in self?.notifier.post($0) }
+        bar.onHiddenEvent = { [weak self] in self?.notifier.post($0, $1) }
         model.tryOut = { [weak self] in self?.tryOut($0) }
         #if DEMO
         if ProcessInfo.processInfo.environment["HARK_DEMO"] == "real" {
@@ -107,35 +116,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         agents.abandon()
         placeholding.forEach { $0.cancel() }
-        guard let running else { return .terminateNow }
-        // Even when it's over: something may still have a moment left to stop.
-        guard bar.isRunning else { running.abandon(); return .terminateNow }
+        // Even when they're over: something may still have a moment left to stop.
+        let all = running
+        let busy = all.filter { bar.isRunning($0.key) }
+        guard !busy.isEmpty else { all.values.forEach { $0.abandon() }; return .terminateNow }
         Task {
-            await running.session.cancel()
+            for run in busy.values { await run.session.cancel() }
             try? await Task.sleep(for: .milliseconds(400))
-            running.abandon()
+            all.values.forEach { $0.abandon() }
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
     }
 
+    /// A tab is gone. Its agent was told to stop, and gets the time to.
+    private func forget(_ tab: Int) {
+        agents.forget(tab)
+        Task {
+            try? await Task.sleep(for: .seconds(10))
+            running[tab]?.abandon()
+            running[tab] = nil
+        }
+    }
+
     /// - Parameter id: nil for a profile that's only being tried out.
     private func start(_ profile: Profile, _ id: String?, _ prompt: String) -> any RunSession {
         LaunchScript.sweep()
+        let tab = bar.tab
         if profile.opensElsewhere {
-            running = nil
+            running[tab] = nil
             return OpenSession(profile, prompt: prompt) { [bar] message in
                 Task { @MainActor in bar.giveBack(prompt, because: message) }
             }
         }
+        let folder = URL(filePath: (profile.cwd as NSString).expandingTildeInPath).standardizedFileURL.path
+        warn(about: folder, in: tab)
         if profile.protocol == .acp {
-            let run = agents.run(profile, id, prompt)
-            running = run
+            let run = agents.run(profile, id, in: tab, prompt) { [bar] in bar.rename($0) }
+            running[tab] = (run.session, run.abandon, folder)
             return run.session
         }
         let session = StdoutSession(profile, prompt: prompt)
-        running = (session, session.abandon)
+        running[tab] = (session, session.abandon, folder)
         return session
+    }
+
+    /// Two agents at work in one folder may get in each other's way. In the
+    /// home folder they're most likely only answering questions.
+    private func warn(about folder: String, in tab: Int) {
+        guard folder != URL.homeDirectory.standardizedFileURL.path,
+              running.contains(where: { $0.key != tab && $0.value.folder == folder && bar.isRunning($0.key) }) else { return }
+        let name = (folder as NSString).abbreviatingWithTildeInPath
+        // Once the run has begun, which takes away what was said before.
+        Task { [bar] in bar.mention("另一個 agent 也在 \(name) 工作，可能會改到相同的檔案。", in: tab) }
     }
 
     /// What an empty prompt says, from the profile's script if it has one.
@@ -143,9 +176,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // An answer for an earlier showing would be out of date.
         placeholding.forEach { $0.cancel() }
         placeholding = []
-        let id = profileID
+        let id = profileID, tab = bar.tab
         let profile = try? model.profiles.load(id)
-        let usual = profile.map { agents.goesOn(id, $0) } == true ? "繼續對話…" : "想做什麼？"
+        let usual = profile.map { agents.goesOn(tab, id, $0) } == true ? "繼續對話…" : "想做什麼？"
         guard let profile, profile.hasPlaceholder else { return bar.setPlaceholder(usual) }
         // Most scripts answer at once; showing the usual text first would
         // only make it flicker.
@@ -154,7 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try? await Task.sleep(for: .milliseconds(300))
             if !Task.isCancelled { bar.setPlaceholder(usual) }
         }
-        let variables = agents.variables(id, profile)
+        let variables = agents.variables(tab, id, profile)
         let asking = Task { [bar] in
             let text = await PlaceholderScript.run(profile, variables: variables)
             guard !Task.isCancelled else { return }
@@ -174,16 +207,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             closing = close
             DispatchQueue.main.asyncAfter(deadline: .now() + (mayBeHeld ? model.shortcutCenter.holdDelay + 0.03 : 0), execute: close)
         case (.open, .pressed), (.open, .holdBegan):
-            profile = shortcut.profile
-            bar.show()
+            bar.open(shortcut.profile ?? model.settings.defaultProfile)
         case (.talk, .pressed):
             if bar.isListening { return bar.setListening(false) }
             fallthrough
         case (.talk, .holdBegan):
             closing?.cancel()
             // Talking into an open bar goes on with what it's there for.
-            if !bar.isShown { profile = shortcut.profile }
-            bar.show()
+            if bar.isShown { bar.show() } else { bar.open(shortcut.profile ?? model.settings.defaultProfile) }
             bar.setListening(true)
         case (.talk, .holdEnded):
             bar.setListening(false)
@@ -213,8 +244,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openBar() {
-        profile = nil
-        bar.show()
+        bar.open(model.settings.defaultProfile)
     }
 
     @objc private func openSettings() { settingsWindow.show() }

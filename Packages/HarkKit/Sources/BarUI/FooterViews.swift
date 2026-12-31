@@ -41,11 +41,14 @@ final class PermissionView: NSView {
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     func show(_ request: PermissionRequest) {
+        let hasButtons = self.request?.options == request.options
         self.request = request
         // The detail has all of it when it's longer than fits.
         title.stringValue = request.title.split(whereSeparator: \.isNewline).joined(separator: " ")
         detail.string = request.detail ?? ""
         detailScroll.isHidden = request.detail == nil
+        // Buttons are slow to make, and most questions offer the same ones.
+        guard !hasButtons else { return Motion.enter(self) }
         buttons.forEach { $0.0.removeFromSuperview() }
         // Refusals to the left, the safest approval at the far right.
         let order: [PermissionOption.Kind] = [.rejectAlways, .rejectOnce, .allowAlways, .allowOnce]

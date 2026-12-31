@@ -15,7 +15,9 @@ final class BarView: NSView {
     let prompt = PromptView(placeholder: "想做什麼？")
     let mic = MicButton()
     let send = SendButton()
-    let transcript = TranscriptView()
+    /// The reply of the tab on show.
+    private(set) var transcript = TranscriptView()
+    let strip = TabStrip()
     let permission = PermissionView()
     let notice = NoticeView()
     let commandMenu = CommandMenu()
@@ -46,6 +48,7 @@ final class BarView: NSView {
     private var replyHeight = Spring(0, Motion.resize)
     private var footerHeight = Spring(0, Motion.resize)
     private var menuHeight = Spring(0, Motion.menu)
+    private var stripHeight = Spring(0, Motion.resize)
     /// How much narrower than the bar the surface is.
     private var shrink = Spring(0, Motion.ball)
     /// The ball, or the card it has become.
@@ -86,7 +89,7 @@ final class BarView: NSView {
         line.alphaValue = 0
         menuLine.wantsLayer = true
         menuLine.alphaValue = 0
-        for v in [replySpace, footerSpace, menuSpace, prompt, mic, send, line, menuLine] { sheet.addSubview(v) }
+        for v in [strip, replySpace, footerSpace, menuSpace, prompt, mic, send, line, menuLine] { sheet.addSubview(v) }
         content.addSubview(sheet)
         content.addSubview(ball)
         ball.isHidden = true
@@ -108,6 +111,8 @@ final class BarView: NSView {
 
         prompt.onHeightChange = { [weak self] in self?.promptChanged() }
         transcript.needsFrames = { [weak self] in self?.loop.start() }
+        strip.alphaValue = 0
+        strip.isActive = true
         commandMenu.needsFrames = { [weak self] in self?.loop.start() }
         applyColours()
     }
@@ -128,6 +133,59 @@ final class BarView: NSView {
     func resetReply() {
         if !transcript.isEmpty { fadeOut(transcript) }
         transcript.reset()
+        retarget()
+    }
+
+    /// Show another tab's reply in place of this one. It has been laid out
+    /// before, so this costs no more for a long one.
+    /// - Parameter forward: whether that tab is further to the right.
+    func show(_ new: TranscriptView, forward: Bool, animated: Bool) {
+        guard new !== transcript else { return }
+        let old = transcript, animated = animated && window?.isVisible == true && !isResting
+        old.isPaused = true
+        old.needsFrames = {}
+        transcript = new
+        new.needsFrames = { [weak self] in self?.loop.start() }
+        new.frame = NSRect(x: Self.inset, y: 14, width: innerWidth, height: max(1, old.frame.height))
+        if new.superview == nil { replySpace.addSubview(new, positioned: .below, relativeTo: copyButton) }
+        new.isHidden = false
+        new.isPaused = isResting
+        pointer(at: nil)
+        let shift = forward ? Motion.shift : -Motion.shift
+        if animated {
+            Motion.pass(new, in: true, from: shift)
+            Motion.pass(old, in: false, from: -shift) { [weak self, weak old] in
+                // It may be back by now.
+                guard let old, old !== self?.transcript else { return }
+                // Taken out of the window it would lose what it has drawn, and
+                // coming back would take several frames.
+                old.isHidden = true
+                Motion.passed(old)
+            }
+        } else {
+            old.isHidden = true
+            Motion.passed(old)
+            Motion.passed(new)
+        }
+        retarget()
+    }
+
+    /// A transcript that's gone for good.
+    func drop(_ old: TranscriptView) { if old !== transcript { old.removeFromSuperview() } }
+
+    /// Let go of what the other tabs have drawn. They keep everything else.
+    func dropOthers() {
+        for case let v as TranscriptView in replySpace.subviews where v !== transcript { v.removeFromSuperview() }
+    }
+
+    /// The tabs, which are only there when there's a choice.
+    func showTabs(_ tabs: [TabLook], selected: Int, animated: Bool = true) {
+        let isNeeded = tabs.count > 1
+        // The last one stays in sight while the surface closes over it.
+        if isNeeded { strip.show(tabs, selected: selected, animated: animated) }
+        let height = isNeeded ? TabStrip.height : 0
+        guard height != stripHeight.target else { return }
+        stripHeight.target = height
         retarget()
     }
 
@@ -185,7 +243,7 @@ final class BarView: NSView {
         case .notice: notice.arrange(width: innerWidth)
         case nil: footerContent
         }
-        let bar = promptHeight.target + 2 * Self.promptPadding
+        let bar = promptHeight.target + 2 * Self.promptPadding + stripHeight.target
         let wanted = transcript.contentHeight
         // Under a reply, the reply's own padding already sets it apart.
         footerHeight.target = footer == nil ? 0 : footerContent + (wanted > 0 ? 20 : 32)
@@ -241,8 +299,10 @@ final class BarView: NSView {
         isResting = on
         ball.updateHover(on)
         sheet.isHidden = on
+        if on { dropOthers() }
         send.isPaused = on
         transcript.isPaused = on
+        strip.isActive = !on
         ball.isActive = on && isSeen
         updateTrackingAreas()
     }
@@ -255,6 +315,7 @@ final class BarView: NSView {
         replyHeight.snap()
         footerHeight.snap()
         menuHeight.snap()
+        stripHeight.snap()
     }
 
     func snap() {
@@ -276,6 +337,7 @@ final class BarView: NSView {
         replyHeight.step(dt)
         footerHeight.step(dt)
         menuHeight.step(dt)
+        stripHeight.step(dt)
         shrink.step(dt)
         place()
         if isBall, shrink.settled {
@@ -284,7 +346,7 @@ final class BarView: NSView {
         }
         let scrolling = transcript.tick(dt)
         let choosing = commandMenu.tick(dt)
-        return scrolling || choosing || ![promptHeight, replyHeight, footerHeight, menuHeight, shrink].allSatisfy(\.settled)
+        return scrolling || choosing || ![promptHeight, replyHeight, footerHeight, menuHeight, stripHeight, shrink].allSatisfy(\.settled)
     }
 
     // MARK: Layout
@@ -302,12 +364,14 @@ final class BarView: NSView {
         let foot = max(0, footerHeight.value)
         let choices = max(0, menuHeight.value)
         let rest = choices + reply + foot
-        let total = bar + rest
+        let tabs = max(0, stripHeight.value)
+        let total = tabs + bar + rest
         // Tops of the prompt's part, the menu next to it, and the rest. A
         // question comes after the reply either way.
-        let barTop = growsUp ? rest : 0
-        let menuTop = growsUp ? reply + foot : bar
-        let restTop = growsUp ? 0 : bar + choices
+        let stripTop = growsUp ? rest : 0
+        let barTop = stripTop + tabs
+        let menuTop = growsUp ? reply + foot : barTop + bar
+        let restTop = growsUp ? 0 : barTop + bar + choices
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -328,7 +392,7 @@ final class BarView: NSView {
             glass.cornerRadius = radius
             content.layer?.cornerRadius = radius
         }
-        content.layer?.cornerCurve = part == 1 && ballWidth.value == Ball.diameter ? .circular : .continuous
+        content.layer?.cornerCurve = part == 1 && ballWidth.value == Ball.diameter && ballHeight.value == Ball.diameter ? .circular : .continuous
         content.frame = glass.bounds
         sheet.frame = NSRect(origin: NSPoint(x: full.minX - surface.minX, y: full.minY - surface.minY), size: full.size)
         // Gone before the surface cuts deep into the text.
@@ -337,12 +401,16 @@ final class BarView: NSView {
         ball.isEnabled = isBall
         ball.alphaValue = min(1, max(0, part * 2 - 1))
         ball.frame = NSRect(x: (surface.width - small.width) / 2, y: (surface.height - small.height) / 2, width: small.width, height: small.height)
+        // Comes out from behind the edge, already in place next to the prompt.
+        strip.frame = NSRect(x: 0, y: barTop - TabStrip.height, width: Self.width, height: TabStrip.height)
+        strip.isHidden = tabs == 0
+        strip.alphaValue = growsUp ? min(1, max(0, tabs / TabStrip.height * 2 - 1)) : min(1, tabs / TabStrip.height)
         prompt.frame = NSRect(x: Self.inset, y: barTop + Self.promptPadding, width: promptWidth, height: ph)
         let by = barTop + bar - 30 - RoundButton.size / 2
         send.setFrameOrigin(NSPoint(x: Self.width - 14 - RoundButton.size, y: by))
         mic.setFrameOrigin(NSPoint(x: Self.width - 14 - 2 * RoundButton.size - 6, y: by))
 
-        line.frame = NSRect(x: Self.inset, y: growsUp ? rest : bar - 0.5, width: innerWidth, height: 0.5)
+        line.frame = NSRect(x: Self.inset, y: growsUp ? rest : barTop + bar - 0.5, width: innerWidth, height: 0.5)
         line.alphaValue = min(1, rest / 30)
         menuLine.frame = NSRect(x: Self.inset, y: growsUp ? menuTop : restTop - 0.5, width: innerWidth, height: 0.5)
         menuLine.alphaValue = min(1, choices / 30, (reply + foot) / 30)

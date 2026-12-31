@@ -24,7 +24,7 @@ final class Demo {
         }
         bar.onWantCommands = { bar.setCommands(Self.commands) }
         bar.onChoose = { _, _ in [.text("執行 `Scripts/test.sh` 就可以了。")] }
-        bar.conversation = { ("demo", true) }
+        bar.goesOn = { _ in true }
         bar.onListen = { [weak self] on in if on { self?.dictate() } else { bar.dictationEnded() } }
         bar.onFrame = { [weak self] dt, expected in
             guard let self, dt < 0.5 else { return }
@@ -37,6 +37,8 @@ final class Demo {
         case "look": Task { await look() }
         case "commands": Task { await commands() }
         case "ball": Task { await ball() }
+        case "tabs": Task { await tabs() }
+        case "rest": Task { await rest() }
         default: break
         }
     }
@@ -47,7 +49,7 @@ final class Demo {
         self.bar = bar
         bar.takesFocus = false
         let env = ProcessInfo.processInfo.environment
-        bar.onHiddenEvent = { print("hidden:", $0) }
+        bar.onHiddenEvent = { event, _ in print("hidden:", event) }
         Task {
             await pause(0.3)
             bar.show()
@@ -225,6 +227,69 @@ final class Demo {
         }
         fflush(stdout)
         NSApp.terminate(nil)
+    }
+
+    /// Several conversations at once: the strip, switching, and the ball.
+    private func tabs() async {
+        await pause(0.4); bar.show()
+        bar.type("這個 repo 的測試怎麼跑？"); bar.submit(); await pause(1); report("one tab")
+        bar.newTab(); await pause(0.09); await shot("t0-opening")
+        await pause(0.6); await shot("t1-new")
+        bar.type("fast 整理 release notes"); bar.submit(); await pause(0.8); await shot("t2-two")
+        bar.newTab(); bar.type("permission 部署到測試機"); bar.submit(); await pause(1.4); await shot("t3-question")
+        bar.pick(1); await pause(0.07); await shot("t4-switching")
+        await pause(0.6); await shot("t5-first")
+        for round in 1...2 {
+            var took: [Double] = []
+            for i in 0..<16 {
+                let t = CACurrentMediaTime()
+                bar.pick(i % 3 + 1)
+                let picked = CACurrentMediaTime()
+                CATransaction.flush()
+                took += [(picked - t) * 1000, (CACurrentMediaTime() - picked) * 1000]
+                await pause(0.06)
+            }
+            await pause(0.8); report("switching \(round)")
+            print("  pick, draw (ms):", stride(from: 0, to: 32, by: 2).map { String(format: "%.1f+%.1f", took[$0], took[$0 + 1]) }.joined(separator: " "))
+        }
+        bar.hint(true); await pause(0.3); await shot("t6-numbers"); bar.hint(false)
+        bar.newTab(); bar.type("sleep 翻譯文件"); bar.submit(); await pause(0.4)
+        bar.closeTab(); await pause(0.5); await shot("t7-close")
+        await pause(3.2)
+        bar.hide(); await pause(1); await shot("t8-ball-question")
+        bar.list(true); await pause(0.1); await shot("t9-list-opening")
+        await pause(0.7); await shot("t10-list"); bar.list(false); await pause(0.6); report("list")
+        bar.show(); bar.pick(3); await pause(0.7); bar.allow(); await pause(0.5)
+        bar.pick(1); bar.type("這個 repo 的測試怎麼跑？"); bar.submit(); await pause(0.2)
+        bar.hide(); await pause(1.2); await shot("t11-two-working")
+        while bar.isRunning { await pause(0.1) }
+        await pause(0.6); await shot("t12-done-card")
+        await pause(8.5); await shot("t13-mark")
+        let before = frames.count
+        await pause(2)
+        print("frames while a ball: \(frames.count - before)")
+        fflush(stdout)
+        NSApp.terminate(nil)
+    }
+
+    /// What a ball costs with `HARK_AGENTS` at work, for `HARK_REST` seconds.
+    private func rest() async {
+        let env = ProcessInfo.processInfo.environment
+        let count = env["HARK_AGENTS"].flatMap(Int.init) ?? 1, seconds = env["HARK_REST"].flatMap(Double.init) ?? 12
+        await pause(0.4); bar.show()
+        for i in 0..<count { if i > 0 { bar.newTab() }; bar.type("sleep \(i)"); bar.submit(); await pause(0.3) }
+        bar.hide(); await pause(1.5); await shot("r-\(count)")
+        let from = Self.cpu
+        await pause(seconds)
+        print(String(format: "%d at work for %.0f s: %.1f ms of CPU per second, %d frames, %.1f MB", count, seconds, (Self.cpu - from) / seconds, frames.count, Self.footprint))
+        fflush(stdout)
+        NSApp.terminate(nil)
+    }
+
+    private static var cpu: Double {
+        var r = rusage()
+        getrusage(RUSAGE_SELF, &r)
+        return Double(r.ru_utime.tv_sec + r.ru_stime.tv_sec) * 1000 + Double(r.ru_utime.tv_usec + r.ru_stime.tv_usec) / 1000
     }
 
     private func tour() async {

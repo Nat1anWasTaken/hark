@@ -71,7 +71,7 @@ class RoundButton: NSView {
         pressed = down
         guard !Motion.reduced, let layer else { return }
         let from = layer.presentation()?.sublayerTransform ?? layer.sublayerTransform
-        let to = Self.scaled(down ? 0.88 : 1, in: bounds)
+        let to = Motion.scaled(down ? 0.88 : 1, in: bounds)
         let spring = CASpringAnimation(perceptualDuration: 0.25, bounce: down ? 0 : 0.3)
         spring.keyPath = "sublayerTransform"
         spring.fromValue = from
@@ -79,13 +79,6 @@ class RoundButton: NSView {
         spring.duration = spring.settlingDuration
         layer.sublayerTransform = to
         layer.add(spring, forKey: "press")
-    }
-
-    /// Scaled about the centre; a view's layer is anchored at its corner.
-    private static func scaled(_ s: CGFloat, in b: CGRect) -> CATransform3D {
-        let toCentre = CATransform3DMakeTranslation(-b.midX, -b.midY, 0)
-        let scale = CATransform3DConcat(toCentre, CATransform3DMakeScale(s, s, 1))
-        return CATransform3DConcat(scale, CATransform3DMakeTranslation(b.midX, b.midY, 0))
     }
 
     /// Resolve dynamic colours for layers.
