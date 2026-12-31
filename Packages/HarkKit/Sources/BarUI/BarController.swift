@@ -17,7 +17,8 @@ public final class BarController: NSObject, NSWindowDelegate {
     /// whenever there is something newer.
     public var onWantCommands: () -> Void = {}
     /// One of a command's choices was picked: the command's name, and the
-    /// choice's id. What's returned is shown as the conversation's last reply.
+    /// choice's id. What's returned is shown as the conversation so far; if
+    /// there's more to come, `restore` takes its place.
     public var onChoose: (String, String) -> [RunEvent] = { _, _ in [] }
     /// The bar was opened, or what a prompt goes on with changed while it is.
     /// Say what an empty prompt says with `setPlaceholder`, right away or
@@ -982,6 +983,15 @@ public final class BarController: NSObject, NSWindowDelegate {
         refresh()
         showTabs()
         onWantPlaceholder()
+    }
+
+    /// Show more of the conversation a tab went back to, unless something was
+    /// sent there since.
+    public func restore(_ events: [RunEvent], in id: Int) {
+        guard let tab = (tabs + closed.map(\.tab)).first(where: { $0.id == id }), tab.phase == .done, !tab.isTrial, !events.isEmpty else { return }
+        if tab === current { view.restoreReply(events) } else { tab.transcript.restore(events) }
+        tab.summary = MarkdownStyle.summary(tab.transcript.lastReply)
+        changed()
     }
 
     // MARK: Permission

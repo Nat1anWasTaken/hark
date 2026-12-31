@@ -11,6 +11,8 @@ final class Agents {
     private var asking: [String: ACPSession] = [:]
     /// Asking didn't work, so not again at every slash.
     private var askedInVain: [String: Date] = [:]
+    /// Those repeating the conversation a tab went back to.
+    private var recalling: [Int: ACPSession] = [:]
 
     /// The conversation in each tab. Two tabs never share one: the agent would
     /// be running twice in the same session.
@@ -52,13 +54,55 @@ final class Agents {
     }
 
     /// Go on with an earlier conversation.
-    /// - Returns: what to show of it, and what it's called.
-    func goBack(to session: String, in tab: Int, _ id: String, _ profile: Profile) -> (events: [RunEvent], title: String?) {
+    /// - Parameter show: called with all of it, once the agent has repeated it.
+    /// - Returns: what to show of it until then, and what it's called.
+    func goBack(
+        to session: String, in tab: Int, _ id: String, _ profile: Profile, show: @escaping ([RunEvent]) -> Void
+    ) -> (events: [RunEvent], title: String?) {
         guard let (past, reply) = memory.goBack(to: session, of: id, profile, except: inUse) else { return ([.text("找不到這個對話。")], nil) }
         // A closed tab may still have it; reopened, that one begins anew.
         for (other, thread) in threads where thread.session == session { threads[other]?.session = nil }
         threads[tab] = Thread(owner: id, profile: profile, session: session, isPicked: true, turn: (threads[tab]?.turn ?? 0) + 1)
-        return ([.text(reply ?? "已回到「\(past.title)」。")], past.title)
+        recall(session, in: tab, id, profile) { events in
+            // The last reply is better than nothing.
+            if let events { show(events) } else if reply == nil { show([.text("已回到「\(past.title)」，但無法載入先前的內容。")]) }
+        }
+        return ([.text(reply ?? "正在載入「\(past.title)」…")], past.title)
+    }
+
+    /// Have the agent repeat a conversation; nil if it can't.
+    private func recall(_ session: String, in tab: Int, _ id: String, _ profile: Profile, then: @escaping ([RunEvent]?) -> Void) {
+        stopRecalling(tab)
+        let turn = threads[tab]?.turn
+        let loading = ACPSession(profile, prompt: nil, resuming: session, clientVersion: Self.version) { [weak self] note in
+            Task { @MainActor in
+                guard let self else { return }
+                self.memory.add(note, about: id, profile)
+                if self.threads[tab]?.turn == turn { self.add(note, to: tab) }
+            }
+        }
+        recalling[tab] = loading
+        Task {
+            let limit = Task { try await Task.sleep(for: .seconds(30)); await loading.cancel() }
+            var events: [RunEvent] = []
+            for await event in loading.events {
+                switch event {
+                case .finished, .failed: break
+                default: events.append(event)
+                }
+            }
+            limit.cancel()
+            guard recalling[tab] === loading else { return }
+            recalling[tab] = nil
+            then(events.isEmpty ? nil : events)
+        }
+    }
+
+    /// Something else happens in that tab. The agent also shouldn't be running
+    /// twice in the same session.
+    private func stopRecalling(_ tab: Int) {
+        guard let loading = recalling.removeValue(forKey: tab) else { return }
+        Task { await loading.cancel() }
     }
 
     private var inUse: Set<String> { Set(threads.filter { isOpen($0.key) }.values.compactMap(\.session)) }
@@ -78,11 +122,15 @@ final class Agents {
 
     /// Begin anew in that tab.
     func startOver(_ tab: Int, _ id: String, _ profile: Profile) {
+        stopRecalling(tab)
         threads[tab] = Thread(owner: id, profile: profile, turn: (threads[tab]?.turn ?? 0) + 1)
     }
 
     /// The tab is gone.
-    func forget(_ tab: Int) { threads[tab] = nil }
+    func forget(_ tab: Int) {
+        stopRecalling(tab)
+        threads[tab] = nil
+    }
 
     /// The history was cleared.
     func forgetPast() { memory.forgetPast() }
@@ -128,6 +176,7 @@ final class Agents {
     func run(
         _ profile: Profile, _ id: String?, in tab: Int, _ prompt: String, rename: (String?) -> Void
     ) -> (session: any RunSession, abandon: () -> Void) {
+        stopRecalling(tab)
         guard let id else {
             let session = ACPSession(profile, prompt: prompt, clientVersion: Self.version)
             return (session, session.abandon)
@@ -211,5 +260,5 @@ final class Agents {
     }
 
     /// Hark is quitting.
-    func abandon() { asking.values.forEach { $0.abandon() } }
+    func abandon() { (Array(asking.values) + recalling.values).forEach { $0.abandon() } }
 }

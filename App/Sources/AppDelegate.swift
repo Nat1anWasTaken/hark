@@ -63,7 +63,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         bar.onChoose = { [weak self] _, choice in
             guard let self, let profile = try? self.model.profiles.load(self.profileID) else { return [] }
-            let (events, title) = self.agents.goBack(to: choice, in: self.bar.tab, self.profileID, profile)
+            let tab = self.bar.tab
+            let (events, title) = self.agents.goBack(to: choice, in: tab, self.profileID, profile) { [bar = self.bar] in bar.restore($0, in: tab) }
             self.bar.rename(title)
             return events
         }

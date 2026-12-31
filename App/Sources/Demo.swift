@@ -23,7 +23,7 @@ final class Demo {
             return ScriptedSession(Self.script(for: prompt))
         }
         bar.onWantCommands = { bar.setCommands(Self.commands) }
-        bar.onChoose = { _, _ in [.text("執行 `Scripts/test.sh` 就可以了。")] }
+        bar.onChoose = { _, _ in [.steered("這個 repo 的測試怎麼跑？"), .text("執行 `Scripts/test.sh` 就可以了。")] }
         bar.goesOn = { _ in true }
         bar.onListen = { [weak self] on in if on { self?.dictate() } else { bar.dictationEnded() } }
         bar.onFrame = { [weak self] dt, expected in

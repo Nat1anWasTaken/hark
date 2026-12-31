@@ -242,6 +242,23 @@ private let resume = Command(name: "resume", hint: "search", origin: "Hark", cho
     #expect(t.bar.contents.contains("last reply"))
 }
 
+@Test func theRestOfAConversationMayComeLater() throws {
+    let t = try Typist([resume])
+    t.bar.onChoose = { _, _ in [.text("loading")] }
+    t.bar.goesOn = { _ in true }
+    func pick() { t.type("/resume "); t.press(enter) }
+    pick()
+    let tab = t.bar.tab
+    t.type("next")
+    t.bar.restore([.steered("question"), .text("whole answer")], in: tab)
+    #expect(t.bar.contents.contains("whole answer") && !t.bar.contents.contains("loading"))
+    #expect(t.prompt.string == "next", "what's being written stays")
+
+    t.bar.submit()
+    t.bar.restore([.text("too late")], in: tab)
+    #expect(t.bar.isRunning && !t.bar.contents.contains("too late"))
+}
+
 @Test func choicesCanBeClosedOrMissing() throws {
     let t = try Typist([resume])
     t.type("/resume")
