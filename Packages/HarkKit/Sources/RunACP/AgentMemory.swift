@@ -13,9 +13,11 @@ public struct AgentMemory: Sendable {
     /// A session to go back to.
     public struct Past: Codable, Sendable, Equatable {
         public var id: String
-        /// The prompt it began with, on one line.
+        /// What the agent calls it, or the prompt it began with, on one line.
         public var title: String
         public var date: Date
+
+        public init(id: String, title: String, date: Date) { (self.id, self.title, self.date) = (id, title, date) }
     }
 
     private struct Entry: Codable {
@@ -67,15 +69,25 @@ public struct AgentMemory: Sendable {
     // MARK: Sessions
 
     /// The session to go on with, if the last message isn't too long ago.
-    public func session(of id: String, _ profile: Profile, now: Date = .now) -> String? {
-        guard let timeout = profile.sessionTimeout, timeout > 0, let last = entry(id, profile)?.session else { return nil }
-        // A date in the future means the clock was changed.
-        let age = now.timeIntervalSince(last.date)
-        return age >= -60 && age < TimeInterval(timeout) * 60 ? last.id : nil
+    public func session(of id: String, _ profile: Profile, now: Date = .now) -> String? { current(of: id, profile, now: now)?.id }
+
+    /// The same, with the time of that message.
+    public func current(of id: String, _ profile: Profile, now: Date = .now) -> (id: String, date: Date)? {
+        guard let last = entry(id, profile)?.session, Self.goesOn(since: last.date, profile, now: now) else { return nil }
+        return (last.id, last.date)
     }
 
-    public mutating func forgetSession(of id: String) {
-        guard entries[id]?.session != nil else { return }
+    /// Whether a conversation still goes on when its last message was then.
+    public static func goesOn(since date: Date, _ profile: Profile, now: Date = .now) -> Bool {
+        guard let timeout = profile.sessionTimeout, timeout > 0 else { return false }
+        // A date in the future means the clock was changed.
+        let age = now.timeIntervalSince(date)
+        return age >= -60 && age < TimeInterval(timeout) * 60
+    }
+
+    /// - Parameter session: only if it's this one, or any if nil.
+    public mutating func forgetSession(of id: String, _ session: String? = nil) {
+        guard let last = entries[id]?.session, session == nil || last.id == session else { return }
         entries[id]?.session = nil
         save()
     }
@@ -94,16 +106,24 @@ public struct AgentMemory: Sendable {
 
     /// Those that can be gone back to, newest first, without the one a prompt
     /// would go on with anyway.
-    public func past(of id: String, _ profile: Profile, now: Date = .now) -> [Past] {
+    /// - Parameter open: leave these out instead, as they're in use.
+    public func past(of id: String, _ profile: Profile, except open: Set<String>? = nil, now: Date = .now) -> [Past] {
         guard profile.sessionTimeout ?? 0 > 0 else { return [] }
-        let current = session(of: id, profile, now: now)
-        return (entry(id, profile)?.past ?? []).filter { $0.id != current }
+        let open = open ?? Set([session(of: id, profile, now: now)].compactMap(\.self))
+        return (entry(id, profile)?.past ?? []).filter { !open.contains($0.id) }
+    }
+
+    /// What's known about a session, if it wasn't forgotten.
+    public func past(_ session: String, of id: String, _ profile: Profile) -> Past? {
+        entry(id, profile)?.past?.first { $0.id == session }
     }
 
     /// Go on with that session from now, however old it is.
     /// - Returns: the session and its last reply, if that's still known.
-    public mutating func goBack(to session: String, of id: String, _ profile: Profile, now: Date = .now) -> (past: Past, reply: String?)? {
-        guard let past = past(of: id, profile, now: now).first(where: { $0.id == session }) else { return nil }
+    public mutating func goBack(
+        to session: String, of id: String, _ profile: Profile, except open: Set<String>? = nil, now: Date = .now
+    ) -> (past: Past, reply: String?)? {
+        guard let past = past(of: id, profile, except: open, now: now).first(where: { $0.id == session }) else { return nil }
         entries[id]?.session = .init(id: session, date: now, isPicked: true)
         save()
         return (past, replies[session])
@@ -129,7 +149,7 @@ public struct AgentMemory: Sendable {
         case .session(let session):
             guard profile.sessionTimeout ?? 0 > 0 else { return }
             entry.session = .init(id: session, date: now)
-            let title = String(prompt.prefix(600).split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(200))
+            let title = Self.line(prompt)
             var past = entry.past ?? []
             let known = past.firstIndex { $0.id == session }.map { past.remove(at: $0) }
             if known != nil || !title.isEmpty { past.insert(Past(id: session, title: known?.title ?? title, date: now), at: 0) }
@@ -138,6 +158,11 @@ public struct AgentMemory: Sendable {
         case .reply(let text, let session):
             if entry.past?.contains(where: { $0.id == session }) == true { replies[session] = text.isEmpty ? nil : text }
             return
+        case .title(let title, let session):
+            // Without one it keeps the last, which still says what it's about.
+            guard let i = entry.past?.firstIndex(where: { $0.id == session }), let title = title.map(Self.line), !title.isEmpty,
+                  entry.past?[i].title != title else { return }
+            entry.past?[i].title = title
         case .lost(let session):
             // It stays among the past ones: the reason may be a passing one.
             guard entry.session?.id == session else { return }
@@ -145,6 +170,10 @@ public struct AgentMemory: Sendable {
         }
         entries[id] = entry
         save()
+    }
+
+    private static func line(_ s: String) -> String {
+        String(s.prefix(600).split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(200))
     }
 
     /// If it can't be saved, it still lasts until Hark quits.

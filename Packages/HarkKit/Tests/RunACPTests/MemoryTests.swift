@@ -191,6 +191,57 @@ private func methods(_ agent: FakeAgent) throws -> [String] {
     #expect(memory.session(of: "a", p, now: later) == "n59", "the conversation itself goes on")
 }
 
+@Test func agentsNameTheirConversations() async throws {
+    let agent = try FakeAgent("""
+    update("session_info_update", updatedAt="2026-01-01T00:00:00Z")
+    update("session_info_update", title="Fix\\n the login")
+    update("session_info_update", title=None)
+    send(method="session/update", params={"sessionId": "child", "update": {"sessionUpdate": "session_info_update", "title": "Subagent"}})
+    text("ok"); stop()
+    """)
+    defer { agent.delete() }
+    let notes = Notes()
+    #expect(await play(agent.session("hi", notes.add)) == [.text("ok"), .finished])
+    #expect(notes.list == [.session("s1"), .title("Fix\n the login", of: "s1"), .title(nil, of: "s1"), .session("s1"), .reply("ok", in: "s1")])
+
+    let url = FileManager.default.temporaryDirectory.appending(path: "hark-\(UUID())/agents.json")
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    let p = Profile(name: "a", run: "x", protocol: .acp, sessionTimeout: 10)
+    var memory = AgentMemory(url: url)
+    for note in notes.list { memory.add(note, about: "a", p, prompt: "please fix it") }
+    #expect(memory.past("s1", of: "a", p)?.title == "Fix the login", "it outlives the turn, and being cleared")
+}
+
+@Test func aTitleGivenLaterIsAskedForWithTheNextPrompt() async throws {
+    let agent = try FakeAgent("""
+    reply(recv(), {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"resume": {}, "list": {}}}})
+    reply(recv(), {}); prompt = recv(); asked = recv()
+    reply(asked, {"sessions": [{"sessionId": "other", "cwd": "/", "title": "Other"}, {"sessionId": "s1", "cwd": "/", "title": "Login"}]})
+    text("ok"); stop()
+    """, handshake: false)
+    defer { agent.delete() }
+    let notes = Notes()
+    #expect(await play(agent.session(resuming: "s1", notes.add)) == [.text("ok"), .finished])
+    #expect(try methods(agent) == ["initialize", "session/resume", "session/prompt", "session/list"])
+    #expect(notes.list == [.session("s1"), .title("Login", of: "s1"), .session("s1"), .reply("ok", in: "s1")])
+}
+
+@Test func conversationsSideBySideAreLeftOutOfThePastOnes() throws {
+    let url = FileManager.default.temporaryDirectory.appending(path: "hark-\(UUID())/agents.json")
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    let p = Profile(name: "a", run: "x", protocol: .acp, sessionTimeout: 10)
+    let start = Date(timeIntervalSince1970: 1_000_000)
+    var memory = AgentMemory(url: url)
+    for (i, id) in ["s", "t", "u"].enumerated() { memory.add(.session(id), about: "a", p, prompt: id, now: start + Double(i)) }
+    #expect(memory.past(of: "a", p, except: ["s", "u"], now: start + 3).map(\.id) == ["t"])
+    #expect(memory.past(of: "a", p, except: [], now: start + 3).map(\.id) == ["u", "t", "s"], "even the last one, if it was closed")
+    #expect(memory.goBack(to: "s", of: "a", p, except: ["s"], now: start + 3) == nil)
+    memory.forgetSession(of: "a", "s")
+    #expect(memory.current(of: "a", p, now: start + 3)?.id == "u", "that was another one")
+    #expect(memory.past("t", of: "a", p)?.title == "t")
+    #expect(AgentMemory.goesOn(since: start, p, now: start + 599) && !AgentMemory.goesOn(since: start, p, now: start + 600))
+}
+
 @Test func theLastConversationIsKnownEvenWhenItIsOver() throws {
     let url = FileManager.default.temporaryDirectory.appending(path: "hark-\(UUID())/agents.json")
     defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }

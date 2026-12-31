@@ -26,6 +26,7 @@ struct Initialize: Encodable {
         var reopen: String?
         var canDelete: Bool
         var canSteer: Bool
+        var canList: Bool
 
         private enum Keys: CodingKey { case protocolVersion, agentCapabilities, _meta }
         private enum Capabilities: CodingKey { case loadSession, sessionCapabilities }
@@ -38,6 +39,7 @@ struct Initialize: Encodable {
             let session = (try? able?.decode([String: Value].self, forKey: .sessionCapabilities)) ?? [:]
             func has(_ name: String) -> Bool { if case .object? = session[name] { true } else { false } }
             canDelete = has("delete")
+            canList = has("list")
             let extras = (try? c.decode([String: Value].self, forKey: ._meta)) ?? [:]
             canSteer = if case .object(let steering)? = extras["steering"], case .bool(true)? = steering["supported"] { true } else { false }
             reopen = has("resume") ? "session/resume" : (try? able?.decode(Bool.self, forKey: .loadSession)) == true ? "session/load" : nil
@@ -60,6 +62,17 @@ struct ReopenSession: Encodable {
     var sessionId: String
     var cwd: String
     let mcpServers: [NewSession.Server] = []
+}
+
+/// Only the first page: the sessions used last come first, and it's one of
+/// those that's wanted.
+struct ListSessions: Encodable {
+    var cwd: String
+
+    struct Result: Decodable {
+        struct Session: Decodable { var sessionId: String; var title: String? }
+        var sessions: [Session]
+    }
 }
 
 struct DeleteSession: Encodable { var sessionId: String }
@@ -164,6 +177,8 @@ struct SessionUpdate: Decodable {
         case text(String, message: String?)
         case tool(ToolCall)
         case commands([Command])
+        /// Nil if there's no longer one.
+        case title(String?)
         case other
     }
 
@@ -171,7 +186,7 @@ struct SessionUpdate: Decodable {
     var update: Update
 
     private enum Keys: CodingKey { case sessionId, update }
-    private enum UpdateKeys: CodingKey { case sessionUpdate, content, messageId, availableCommands }
+    private enum UpdateKeys: CodingKey { case sessionUpdate, content, messageId, availableCommands, title }
     private struct Content: Decodable { var type: String; var text: String? }
 
     init(from decoder: any Decoder) throws {
@@ -187,6 +202,9 @@ struct SessionUpdate: Decodable {
             update = .tool(try c.decode(ToolCall.self, forKey: .update))
         case "available_commands_update":
             update = .commands(Self.commands(try u.decode([Lenient<AvailableCommand>].self, forKey: .availableCommands).compactMap(\.value)))
+        case "session_info_update":
+            // It may be about something else, and then the title stays.
+            update = u.contains(.title) ? .title(try u.decodeIfPresent(String.self, forKey: .title)) : .other
         default:
             update = .other
         }

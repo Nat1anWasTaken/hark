@@ -10,6 +10,8 @@ public enum AgentNote: Sendable, Equatable {
     /// The session that was asked for couldn't be opened.
     case lost(String)
     case commands([Command])
+    /// What the agent calls a session; nil if it no longer calls it anything.
+    case title(String?, of: String)
 }
 
 /// One prompt over ACP, without any I/O: it takes what the agent sends and
@@ -28,7 +30,7 @@ struct Conversation {
     /// Steps shown. More than anyone reads, few enough to stay quick.
     static let maxSteps = 500
 
-    private enum Call: Equatable { case initialize, newSession, reopen, prompt, steer(String), delete }
+    private enum Call: Equatable { case initialize, newSession, reopen, list, prompt, steer(String), delete }
     private struct Question { var id: PermissionRequest.ID; var rpc: RPCID; var options: [PermissionOption] }
 
     private let directory: String
@@ -43,6 +45,9 @@ struct Conversation {
     private var session: String?
     private var canDelete = false
     private var canSteer = false
+    private var canList = false
+    /// The agent said what the session is called, or that it isn't.
+    private var isTitled = false
     /// A prompt was sent and its turn isn't over.
     private var isPrompting = false
     /// Steers the agent hasn't answered.
@@ -160,6 +165,7 @@ struct Conversation {
                 guard agent.protocolVersion == Initialize.version else { return end(.failed(Failure.version(agent.protocolVersion))) }
                 canDelete = agent.canDelete
                 canSteer = agent.canSteer
+                canList = agent.canList
                 guard let earlier else { return newSession() }
                 guard let method = agent.reopen else { return insists ? lost(Failure.cannotReopen) : newSession() }
                 return [.send(peer.request(.reopen, method, ReopenSession(sessionId: earlier, cwd: directory)))]
@@ -175,6 +181,11 @@ struct Conversation {
                 return notes + (Failure.stop(reason).map { end(.failed($0)) } ?? goOn())
             case .steer:
                 return []
+            case .list:
+                // Something newer may have come first.
+                guard !isTitled, let session, let known = try? body.decode(ListSessions.Result.self).sessions.first(where: { $0.sessionId == session }),
+                      let title = known.title, !title.isEmpty else { return [] }
+                return [.note(.title(title, of: session))]
             case .delete:
                 return end(.finished)
             }
@@ -239,7 +250,10 @@ struct Conversation {
         session = id
         guard let prompt else { return listed ? leave(id) : [] }
         isPrompting = true
-        return [.note(.session(id)), ask(prompt, in: id)] + (canSteer ? [.emit(.steerable)] : [])
+        // Agents often name a conversation only after its first turn, when
+        // nobody listens any more. The prompt doesn't wait for this.
+        let names: [Effect] = canList && id == earlier ? [.send(peer.request(.list, "session/list", ListSessions(cwd: directory)))] : []
+        return [.note(.session(id)), ask(prompt, in: id)] + names + (canSteer ? [.emit(.steerable)] : [])
     }
 
     /// The commands are known. The session made to ask for them shouldn't
@@ -302,11 +316,16 @@ struct Conversation {
                 let isAll = prompt == nil && !listed
                 return [.note(.commands(commands))] + (isAll ? session.map { leave($0) } ?? [] : [])
             }
+            // Or while it's reopening one.
+            if case .title(let title) = update.update, update.sessionId == session ?? earlier {
+                isTitled = true
+                return [.note(.title(title, of: update.sessionId))]
+            }
             guard update.sessionId == session else { return [] }
             switch update.update {
             case .text(let text, let message): return add(text, message)
             case .tool(let call): return add(call)
-            case .commands, .other: return []
+            case .commands, .title, .other: return []
             }
         case "$/cancel_request":
             guard let id = try? body.decode(CancelRequest.self).requestId,
