@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.11](https://github.com/Nat1anWasTaken/hark/compare/v0.1.10...v0.1.11) (2026-12-31)
+
+
+### Features
+
+* **acp:** have agents repeat an earlier conversation ([ba69409](https://github.com/Nat1anWasTaken/hark/commit/ba69409c5aef941b87dd957bd685e3970f282330))
+* **bar:** show all of a conversation gone back to ([4c52a66](https://github.com/Nat1anWasTaken/hark/commit/4c52a6670e9152a0a2d6df57728db6f3a822995f))
+
 ## [0.1.10](https://github.com/Nat1anWasTaken/hark/compare/v0.1.9...v0.1.10) (2026-12-31)
 
 
