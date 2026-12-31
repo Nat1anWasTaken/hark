@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.13](https://github.com/Nat1anWasTaken/hark/compare/v0.1.12...v0.1.13) (2026-12-31)
+
+
+### Bug Fixes
+
+* **bar:** go back to the tab the bar was closed on ([08cbd59](https://github.com/Nat1anWasTaken/hark/commit/08cbd5910bc87578af6a4d225235d4cafc74d62f))
+
 ## [0.1.12](https://github.com/Nat1anWasTaken/hark/compare/v0.1.11...v0.1.12) (2026-12-31)
 
 
