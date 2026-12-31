@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.10](https://github.com/Nat1anWasTaken/hark/compare/v0.1.9...v0.1.10) (2026-12-31)
+
+
+### Features
+
+* **acp:** call conversations what their agent calls them ([cc1d68d](https://github.com/Nat1anWasTaken/hark/commit/cc1d68df527837fe41b74ef98980e7e8a6db51f1))
+* **bar:** work with several agents at once, in tabs ([5e32cb0](https://github.com/Nat1anWasTaken/hark/commit/5e32cb024af99db449b480782671286e37bf2273))
+
 ## [0.1.9](https://github.com/Nat1anWasTaken/hark/compare/v0.1.8...v0.1.9) (2026-12-30)
 
 
