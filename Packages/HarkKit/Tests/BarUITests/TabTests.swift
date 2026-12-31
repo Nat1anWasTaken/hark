@@ -240,6 +240,34 @@ private final class Tabs {
     #expect(t.bar.ballText.hasPrefix("ask d\nmay I") && t.view.ball.workers == 2)
 }
 
+@Test func theBallLeadsBackToWhereItWasClosed() async throws {
+    let t = try Tabs()
+    t.bar.open("x")
+    t.send("long a")
+    t.bar.newTab()
+    t.send("quick b")
+    let second = t.bar.tab
+    await t.wait { !t.bar.isRunning }
+    t.bar.hide()
+    #expect(t.bar.isBall && t.view.ball.workers == 1)
+    t.view.ball.onPress()
+    #expect(t.bar.tab == second, "not the one at work")
+    t.bar.hide()
+    t.bar.open("x")
+    #expect(t.bar.tab == second)
+
+    // Something half written is worth going back to as well.
+    t.bar.newTab()
+    let third = t.bar.tab
+    t.bar.type("half a thought")
+    t.bar.hide()
+    t.view.ball.onPress()
+    #expect(t.bar.tab == third && t.draft == "half a thought")
+    t.bar.hide()
+    t.bar.open("x")
+    #expect(t.bar.tab == third && t.draft == "half a thought")
+}
+
 @Test func whatWentWrongComesBeforeWhatIsDone() async throws {
     let t = try Tabs()
     t.send("soon a")

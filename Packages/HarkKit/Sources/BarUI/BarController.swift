@@ -70,7 +70,8 @@ public final class BarController: NSObject, NSWindowDelegate {
     private var glance: Task<Void, Never>?
     /// For when what the ball says now has been there for long enough.
     private var turningOver: Task<Void, Never>?
-    /// The tab the ball is talking about.
+    /// The tab the ball has news of or a question from; nil while it only says
+    /// what's going on, as that's no reason to go anywhere but back.
     private var spokenFor: Int?
     /// ⌘ is being held.
     private var hinting: Task<Void, Never>?
@@ -172,7 +173,9 @@ public final class BarController: NSObject, NSWindowDelegate {
     /// Go to the conversation with that owner that was used last, or begin one.
     public func open(_ owner: String) {
         if !isShown { clearExpired() }
-        let theirs = tabs.filter { $0.owner == owner }.max { ($0.isBlank ? 0 : $0.used) < ($1.isBlank ? 0 : $1.used) }
+        // What's written in the current one isn't in its draft yet.
+        func used(_ tab: Tab) -> Int { tab.isBlank && (tab !== current || trimmed.isEmpty) ? 0 : tab.used }
+        let theirs = tabs.filter { $0.owner == owner }.max { used($0) < used($1) }
         if let theirs {
             activate(theirs)
         } else if current.phase == .idle {
@@ -636,7 +639,7 @@ public final class BarController: NSObject, NSWindowDelegate {
             return
         }
         let only = working.count == 1 ? working[0] : nil
-        spokenFor = only?.id ?? current.id
+        spokenFor = nil
         let text = only?.work.text ?? (working.isEmpty ? "" : "\(working.count) 個進行中")
         guard text != ball.text || ball.state != .working || ball.workers != working.count || ball.mark != mark else { return }
         ball.show(.working, text, isStep: only?.work.isStep ?? false, workers: working.count, mark: mark)

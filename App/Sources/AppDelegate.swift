@@ -214,20 +214,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             closing = close
             DispatchQueue.main.asyncAfter(deadline: .now() + (mayBeHeld ? model.shortcutCenter.holdDelay + 0.03 : 0), execute: close)
         case (.open, .pressed), (.open, .holdBegan):
-            bar.open(shortcut.profile ?? model.settings.defaultProfile)
+            open(shortcut.profile)
         case (.talk, .pressed):
             if bar.isListening { return bar.setListening(false) }
             fallthrough
         case (.talk, .holdBegan):
             closing?.cancel()
             // Talking into an open bar goes on with what it's there for.
-            if bar.isShown { bar.show() } else { bar.open(shortcut.profile ?? model.settings.defaultProfile) }
+            if bar.isShown { bar.show() } else { open(shortcut.profile) }
             bar.setListening(true)
         case (.talk, .holdEnded):
             bar.setListening(false)
         case (.open, .holdEnded):
             break
         }
+    }
+
+    /// - Parameter profile: nil for the default one, or for whichever the bar
+    ///   was closed on while there's still a ball to go back from.
+    private func open(_ profile: String?) {
+        if profile == nil, bar.isBall { bar.show() } else { bar.open(profile ?? model.settings.defaultProfile) }
     }
 
     private func tryOut(_ profile: Profile) {
@@ -251,7 +257,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openBar() {
-        bar.open(model.settings.defaultProfile)
+        open(nil)
     }
 
     @objc private func openSettings() { settingsWindow.show() }
