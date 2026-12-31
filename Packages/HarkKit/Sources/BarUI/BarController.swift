@@ -85,6 +85,12 @@ public final class BarController: NSObject, NSWindowDelegate {
     /// Not shown, but still there as a ball, because an
     /// agent is at work or has something to say.
     public private(set) var isBall = false
+    /// Only a dot so far: a key is down that may open the bar.
+    private var isExpected = false
+    /// On its way out, but still to be seen.
+    private var isLeaving = false
+    /// Tells the latest fade from those it took over from.
+    private var fades = 0
     /// Tests turn this off, so nothing comes up on the screen.
     var appears = true
     public var isRunning: Bool { current.phase == .running }
@@ -195,18 +201,52 @@ public final class BarController: NSObject, NSWindowDelegate {
         } else if !isShown {
             isShown = true
             completion.ask()
-            view.setBall(false, animated: false)
-            place()
-            view.snap()
-            if !panel.isVisible { panel.alphaValue = 0 }
-            view.animateScale(shown: true)
-            fade(to: 1, Motion.showFade)
+            if isLeaving || isExpected, panel.isVisible, panel.screen != nil {
+                // From the dot it's one movement to the size it needs by now.
+                if isExpected { view.snap() }
+                // Back from where it got to.
+                if view.isBall { view.setBall(false) } else { view.unfold(fresh: false) }
+            } else {
+                view.setBall(false, animated: false)
+                place()
+                view.snap()
+                // There from the first frame: fading in would hide the start.
+                panel.alphaValue = Motion.reduced ? 0 : 1
+                if appears { view.unfold(fresh: true) }
+            }
+            isLeaving = false
+            isExpected = false
+            fade(to: 1, Motion.plainFade)
         }
         // First, so that the text is there for the very first key.
         view.prompt.focus()
         guard appears else { return }
         guard takesFocus else { panel.orderFrontRegardless(); return }
         panel.makeKeyAndOrderFront(nil)
+    }
+
+    /// A key went down that may be about to open the bar, or turned out not
+    /// to. Shows a dot meanwhile, which leaves the keyboard where it is.
+    public func expect(_ on: Bool) {
+        guard on != isExpected, !on || (!isShown && !isBall && appears && !Motion.reduced) else { return }
+        isExpected = on
+        guard on else {
+            isLeaving = true
+            view.hideDot()
+            return vanish(after: Motion.undot, Motion.undot / 2)
+        }
+        panel.takesKeys = false
+        if isLeaving, panel.isVisible, panel.screen != nil, !view.isBall {
+            view.showDot(fresh: false)
+        } else {
+            view.setBall(false, animated: false)
+            place()
+            view.snap()
+            view.showDot(fresh: true)
+        }
+        isLeaving = false
+        fade(to: 1, 0)
+        panel.orderFrontRegardless()
     }
 
     /// Something is still going on, or was never seen.
@@ -230,15 +270,22 @@ public final class BarController: NSObject, NSWindowDelegate {
 
     private func leave() {
         isBall = false
+        isLeaving = true
+        // What's typed from here on is for the app in front.
+        panel.giveUpKeys()
         turningOver?.cancel()
         turningOver = nil
-        view.animateScale(shown: false)
-        fade(to: 0, Motion.hideFade) { [weak self] in
-            guard let self, !self.isShown, !self.isBall else { return }
+        let folds = !view.isBall && !Motion.reduced
+        view.fold()
+        vanish(after: folds ? Motion.folding : 0, folds ? Motion.foldFade : Motion.plainFade)
+    }
+
+    private func vanish(after delay: TimeInterval, _ duration: TimeInterval) {
+        fade(to: 0, duration, after: delay) { [weak self] in
+            guard let self, self.isLeaving else { return }
+            self.isLeaving = false
             self.panel.orderOut(nil)
-            self.view.setBall(false, animated: false)
-            self.view.loop.stop()
-            self.view.dropOthers()
+            self.view.left()
         }
     }
 
@@ -251,12 +298,24 @@ public final class BarController: NSObject, NSWindowDelegate {
         view.setBall(false)
     }
 
-    private func fade(to alpha: CGFloat, _ duration: TimeInterval, then: (@MainActor () -> Void)? = nil) {
+    private func fade(to alpha: CGFloat, _ duration: TimeInterval, after delay: TimeInterval = 0, then: (@MainActor () -> Void)? = nil) {
+        fades += 1
+        let this = fades
+        guard delay > 0 else { return fade(this, to: alpha, duration, then) }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            if let self, self.fades == this { self.fade(this, to: alpha, duration, then) }
+        }
+    }
+
+    private func fade(_ this: Int, to alpha: CGFloat, _ duration: TimeInterval, _ then: (@MainActor () -> Void)?) {
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = duration
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().alphaValue = alpha
-        }, completionHandler: { MainActor.assumeIsolated { then?() } })
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated { if self?.fades == this { then?() } }
+        })
     }
 
     /// On the screen with the pointer.

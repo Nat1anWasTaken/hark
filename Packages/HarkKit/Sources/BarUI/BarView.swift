@@ -56,6 +56,14 @@ final class BarView: NSView {
     private var ballHeight = Spring(Ball.diameter, Motion.ball)
     private static let shrunk = width - Ball.diameter
     private(set) var isBall = false
+    /// What the surface shrinks into has nothing on it: the bar is opening or
+    /// closing, and there's no ball.
+    private var isEmpty = false
+    /// Fading away or only a dot, so there's nothing to press.
+    private var isInert = false
+    /// What the bar comes out of and goes back into: smaller than the ball,
+    /// as it says less.
+    static let dot: CGFloat = 22
     /// Done shrinking: nothing but the ball is there to see.
     private var isResting = false
     private var menuContent: CGFloat = 0
@@ -264,7 +272,9 @@ final class BarView: NSView {
     func setBall(_ on: Bool, animated: Bool = true) {
         guard on != isBall || !animated else { return }
         isBall = on
-        shrink.target = on ? Self.shrunk : 0
+        isEmpty = false
+        isInert = false
+        shrink.head(for: on ? Self.shrunk : 0, Motion.ball)
         if on {
             ballWidth = Spring(ball.size.width, Motion.ball)
             ballHeight = Spring(ball.size.height, Motion.ball)
@@ -346,7 +356,7 @@ final class BarView: NSView {
         }
         let scrolling = transcript.tick(dt)
         let choosing = commandMenu.tick(dt)
-        return scrolling || choosing || ![promptHeight, replyHeight, footerHeight, menuHeight, stripHeight, shrink].allSatisfy(\.settled)
+        return scrolling || choosing || (isEmpty && resizing) || ![promptHeight, replyHeight, footerHeight, menuHeight, stripHeight, shrink].allSatisfy(\.settled)
     }
 
     // MARK: Layout
@@ -376,28 +386,37 @@ final class BarView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let full = NSRect(x: Self.margin, y: growsUp ? bounds.height - Self.margin - total : Self.margin, width: Self.width, height: total)
-        let small = NSRect(
+        var small = NSRect(
             x: full.minX + (Self.width - ballWidth.value) * side, y: growsUp ? full.maxY - ballHeight.value : full.minY,
             width: ballWidth.value, height: ballHeight.value
         )
+        if isEmpty {
+            // In the middle of where the ball would be.
+            let place = NSRect(
+                x: full.minX + (Self.width - Ball.diameter) * side, y: growsUp ? full.maxY - Ball.diameter : full.minY,
+                width: Ball.diameter, height: Ball.diameter
+            )
+            let gap = (Ball.diameter - max(1, ballWidth.value)) / 2
+            small = place.insetBy(dx: gap, dy: gap)
+        }
         let part = shrink.value / Self.shrunk
         func between(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * part }
         let surface = part == 0 ? full : NSRect(
             x: between(full.minX, small.minX), y: between(full.minY, small.minY),
             width: between(full.width, small.width), height: between(full.height, small.height)
         )
-        let radius = between(Self.radius, Ball.diameter / 2)
+        let radius = between(Self.radius, min(Ball.diameter, small.height) / 2)
         glass.frame = surface
         if glass.cornerRadius != radius {
             glass.cornerRadius = radius
             content.layer?.cornerRadius = radius
         }
-        content.layer?.cornerCurve = part == 1 && ballWidth.value == Ball.diameter && ballHeight.value == Ball.diameter ? .circular : .continuous
+        content.layer?.cornerCurve = part == 1 && small.width == small.height && small.height <= Ball.diameter ? .circular : .continuous
         content.frame = glass.bounds
         sheet.frame = NSRect(origin: NSPoint(x: full.minX - surface.minX, y: full.minY - surface.minY), size: full.size)
         // Gone before the surface cuts deep into the text.
         sheet.alphaValue = min(1, max(0, 1 - part * 2))
-        ball.isHidden = part < 0.5
+        ball.isHidden = part < 0.5 || isEmpty
         ball.isEnabled = isBall
         ball.alphaValue = min(1, max(0, part * 2 - 1))
         ball.frame = NSRect(x: (surface.width - small.width) / 2, y: (surface.height - small.height) / 2, width: small.width, height: small.height)
@@ -452,21 +471,64 @@ final class BarView: NSView {
 
     // MARK: Appearing
 
-    func animateScale(shown: Bool, completion: (() -> Void)? = nil) {
-        guard let layer = stage.layer, !Motion.reduced else { completion?(); return }
-        let from = layer.presentation()?.transform ?? layer.transform
-        let c = CGPoint(x: bounds.midX, y: growsUp ? bounds.height - Self.margin - 30 : Self.margin + 30)
-        let small = Self.scaled(Motion.showScale, about: c)
-        let to = shown ? CATransform3DIdentity : small
-        let a = Motion.showSpring("transform")
-        a.fromValue = shown && layer.animation(forKey: "scale") == nil ? small : from
-        a.toValue = to
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer.transform = to
-        layer.add(a, forKey: "scale")
-        CATransaction.commit()
-        completion?()
+    /// Expand out of nothing, the way the bar does out of the ball. On its way
+    /// out already, it turns round where it is.
+    func unfold(fresh: Bool) {
+        isInert = false
+        if fresh, !Motion.reduced {
+            foldToNothing()
+            shrink = Spring(Self.shrunk, Motion.unfold)
+        }
+        shrink.head(for: 0, Motion.unfold)
+        if Motion.reduced { shrink.snap() }
+        place()
+        loop.start()
+    }
+
+    /// Close up into nothing: `unfold` backwards. A ball is small already.
+    func fold() {
+        isInert = true
+        guard !isBall, !Motion.reduced, window?.isVisible == true else { return }
+        foldToNothing()
+        shrink.head(for: Self.shrunk, Motion.unfold)
+        loop.start()
+    }
+
+    /// Gone from the screen: be the whole bar again, ready for the next time.
+    func left() {
+        isInert = false
+        setBall(false, animated: false)
+        loop.stop()
+        dropOthers()
+    }
+
+    private func foldToNothing() {
+        isEmpty = true
+        ballWidth = Spring(Self.dot, Motion.dot)
+        ballHeight = ballWidth
+    }
+
+    /// Nothing but a dot, where the bar will come out of.
+    func showDot(fresh: Bool) {
+        isInert = true
+        if fresh {
+            foldToNothing()
+            // Something to see in the very first frame.
+            ballWidth.value = Self.dot / 3
+            shrink = Spring(Self.shrunk, Motion.unfold)
+        }
+        ballWidth.target = Self.dot
+        ballHeight = ballWidth
+        shrink.head(for: Self.shrunk, Motion.unfold)
+        place()
+        loop.start()
+    }
+
+    func hideDot() {
+        isInert = true
+        ballWidth.target = 0
+        ballHeight = ballWidth
+        loop.start()
     }
 
     /// The ball, glass and all, comes towards the pointer.
@@ -526,7 +588,7 @@ final class BarView: NSView {
 
     /// Let clicks outside the surface through to whatever is behind it.
     override func hitTest(_ point: NSPoint) -> NSView? {
-        guard glass.frame.contains(convert(point, from: superview)) else { return nil }
+        guard !isInert, glass.frame.contains(convert(point, from: superview)) else { return nil }
         return super.hitTest(point)
     }
 }

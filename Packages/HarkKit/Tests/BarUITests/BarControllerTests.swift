@@ -440,3 +440,95 @@ private func opened(_ steps: [ScriptedSession.Step]) -> Harness {
     await h.wait { !h.bar.isRunning }
     #expect(!h.bar.isBall && !h.bar.isShown)
 }
+
+/// On the screen, as only then does anything move, but without the keyboard.
+@MainActor private func onScreen() throws -> (bar: BarController, panel: NSPanel, view: BarView) {
+    let bar = BarController()
+    bar.takesFocus = false
+    let panel = try #require(Mirror(reflecting: bar).descendant("panel") as? NSPanel)
+    return (bar, panel, try #require(panel.contentView as? BarView))
+}
+
+@MainActor private func eventually(_ done: () -> Bool) async {
+    for _ in 0..<400 where !done() { try? await Task.sleep(for: .milliseconds(5)) }
+    #expect(done())
+}
+
+@Test func theBarExpandsAndClosesUpAgain() async throws {
+    guard !Motion.reduced else { return }
+    let (bar, panel, view) = try onScreen()
+    bar.show()
+    #expect(view.surface.width == BarView.dot && view.ball.isHidden, "out of nothing, not out of a ball")
+    #expect(panel.alphaValue == 1, "seen from the first frame")
+    await eventually { view.surface.width == BarView.width }
+    bar.hide()
+    await eventually { view.surface.width < BarView.width / 4 }
+    #expect(view.ball.isHidden && panel.isVisible && panel.alphaValue == 1, "seen closing up, not only fading")
+    await eventually { !panel.isVisible }
+    #expect(view.surface.width == BarView.width, "ready for the next time")
+}
+
+@Test func reopeningTurnsRoundWhereItIs() async throws {
+    guard !Motion.reduced else { return }
+    let (bar, panel, view) = try onScreen()
+    bar.show()
+    await eventually { view.surface.width == BarView.width }
+    bar.hide()
+    await eventually { view.surface.width < BarView.width - 50 }
+    let width = view.surface.width
+    bar.show()
+    #expect(view.surface.width == width)
+    await eventually { view.surface.width == BarView.width }
+    try? await Task.sleep(for: .milliseconds(300))
+    #expect(panel.isVisible && panel.alphaValue == 1, "the fade it took over from is forgotten")
+    bar.hide()
+    await eventually { !panel.isVisible }
+}
+
+@Test func aKeyGoingDownShowsADotThatTheBarComesOutOf() async throws {
+    guard !Motion.reduced else { return }
+    let (bar, panel, view) = try onScreen()
+    bar.expect(true)
+    #expect(panel.isVisible && !panel.canBecomeKey && !bar.isShown)
+    await eventually { view.surface.width == BarView.dot }
+    #expect(view.surface.height == BarView.dot && view.ball.isHidden)
+    #expect(view.hitTest(NSPoint(x: view.surface.midX, y: view.surface.midY)) == nil)
+    bar.show()
+    bar.expect(false)
+    #expect(bar.isShown && panel.canBecomeKey && view.surface.width == BarView.dot, "from there on")
+    await eventually { view.surface.width == BarView.width }
+    bar.expect(true)
+    #expect(view.surface.width == BarView.width, "open already")
+    bar.hide()
+    await eventually { !panel.isVisible }
+}
+
+@Test func theDotGoesAwayIfItWasAnotherKey() async throws {
+    guard !Motion.reduced else { return }
+    let (bar, panel, view) = try onScreen()
+    bar.expect(true)
+    await eventually { view.surface.width == BarView.dot }
+    bar.expect(false)
+    await eventually { view.surface.width < BarView.dot / 2 }
+    bar.expect(true)
+    await eventually { view.surface.width == BarView.dot }
+    #expect(panel.isVisible && panel.alphaValue == 1)
+    bar.expect(false)
+    await eventually { !panel.isVisible }
+    #expect(!bar.isShown && view.surface.width == BarView.width, "ready for the next time")
+}
+
+@Test func losingTheKeyboardClosesUpToo() async throws {
+    let (bar, panel, view) = try onScreen()
+    bar.show()
+    await eventually { view.surface.width == BarView.width }
+    bar.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification))
+    #expect(!bar.isShown && !panel.canBecomeKey)
+    #expect(view.hitTest(NSPoint(x: view.surface.midX, y: view.surface.midY)) == nil, "nothing left to press")
+    if !Motion.reduced { await eventually { view.surface.width < BarView.width / 4 } }
+    await eventually { !panel.isVisible }
+    bar.show()
+    #expect(panel.canBecomeKey)
+    bar.hide()
+    await eventually { !panel.isVisible }
+}

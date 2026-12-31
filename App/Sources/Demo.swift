@@ -37,10 +37,17 @@ final class Demo {
         case "look": Task { await look() }
         case "commands": Task { await commands() }
         case "ball": Task { await ball() }
+        case "open": Task { await open() }
         case "tabs": Task { await tabs() }
         case "rest": Task { await rest() }
         default: break
         }
+    }
+
+    /// Everything as in the real app, but without the keyboard.
+    init(plain bar: BarController) {
+        self.bar = bar
+        bar.takesFocus = false
     }
 
     /// `HARK_DEMO=real`: send `HARK_PROMPT` to the default profile for real,
@@ -187,6 +194,43 @@ final class Demo {
         await pause(2)
         print("frames while idle: \(frames.count - before)")
         fflush(stdout)
+        NSApp.terminate(nil)
+    }
+
+    /// `HARK_DEMO=latency`: how soon the bar moves once it's told to open,
+    /// with everything the default profile asks for.
+    func latency(_ open: () -> Void) async {
+        await pause(1.5)
+        for i in 1...8 {
+            var first: CFTimeInterval?
+            bar.onFrame = { _, _ in if first == nil { first = CACurrentMediaTime() } }
+            let began = CACurrentMediaTime()
+            open()
+            let returned = CACurrentMediaTime()
+            await pause(0.6)
+            print(String(format: "open %d: %.1f ms of work, first frame after %.1f ms", i, (returned - began) * 1000, ((first ?? .nan) - began) * 1000))
+            fflush(stdout)
+            bar.hide(); await pause(0.6)
+        }
+        NSApp.terminate(nil)
+    }
+
+    /// Opening and closing, empty and with a reply, and changing its mind.
+    private func open() async {
+        await pause(0.4)
+        bar.expect(true); await pause(0.25); await shot("o-dot")
+        bar.expect(false); await pause(0.4); report("dot gone")
+        for name in ["empty", "reply"] {
+            bar.show(); await pause(0.05); await shot("o-\(name)-opening")
+            await pause(0.6); bar.hide(); await pause(0.5)
+            bar.show(); await pause(0.6); report("\(name) open"); await shot("o-\(name)-open")
+            bar.hide(); await shot("o-\(name)-closing")
+            await pause(0.5)
+            bar.show(); await pause(0.6); report("again")
+            bar.hide(); await pause(0.08); bar.show(); await pause(0.5); report("turned round")
+            if name == "empty" { bar.type("fast"); bar.submit(); await pause(1.2) }
+            bar.hide(); await pause(0.5); report("closed")
+        }
         NSApp.terminate(nil)
     }
 

@@ -15,9 +15,18 @@ enum Motion {
     /// The menu keeping up with the arrow keys.
     static let scroll = (response: CGFloat(0.26), damping: CGFloat(1.0))
 
-    static let showScale: CGFloat = 0.97
-    static let showFade: TimeInterval = 0.14
-    static let hideFade: TimeInterval = 0.10
+    /// The bar expanding out of nothing, and closing up the same way. Like the
+    /// ball but sooner, as someone waits to type.
+    static let unfold = (response: CGFloat(0.28), damping: CGFloat(0.92))
+    /// The dot that says a key was noticed, coming and going.
+    static let dot = (response: CGFloat(0.2), damping: CGFloat(0.85))
+    static let undot: TimeInterval = 0.1
+    /// How long closing up takes to look done. It only fades from then on, or
+    /// nobody would see it move.
+    static let folding: TimeInterval = 0.17
+    static let foldFade: TimeInterval = 0.09
+    /// Where nothing changes shape.
+    static let plainFade: TimeInterval = 0.14
 
     /// New text fading in.
     static let textFade: TimeInterval = 0.28
@@ -63,13 +72,6 @@ enum Motion {
     static let confirm: TimeInterval = 3
 
     static var reduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
-
-    static func showSpring(_ keyPath: String) -> CASpringAnimation {
-        let a = CASpringAnimation(perceptualDuration: 0.3, bounce: 0.12)
-        a.keyPath = keyPath
-        a.duration = a.settlingDuration
-        return a
-    }
 
     /// Bring a view to where it's been put from `distance` away, or from where
     /// it is right now if it's still on its way.
@@ -232,12 +234,19 @@ struct Spring {
     var value: CGFloat
     var target: CGFloat
     var velocity: CGFloat = 0
-    let response: CGFloat
-    let damping: CGFloat
+    private(set) var response: CGFloat
+    private(set) var damping: CGFloat
 
     init(_ value: CGFloat, _ feel: (response: CGFloat, damping: CGFloat)) {
         self.value = value
         target = value
+        response = feel.response
+        damping = feel.damping
+    }
+
+    /// Head somewhere else, with another feel but the speed it has.
+    mutating func head(for target: CGFloat, _ feel: (response: CGFloat, damping: CGFloat)) {
+        self.target = target
         response = feel.response
         damping = feel.damping
     }

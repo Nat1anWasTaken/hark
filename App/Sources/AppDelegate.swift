@@ -45,7 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { await demo?.memory(settingsWindow) }
             return
         }
-        if let mode = ProcessInfo.processInfo.environment["HARK_DEMO"], mode != "real" {
+        if let mode = ProcessInfo.processInfo.environment["HARK_DEMO"], mode != "real", mode != "latency" {
             demo = Demo(bar)
             return
         }
@@ -93,8 +93,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             demo = Demo(real: bar)
             return
         }
+        if ProcessInfo.processInfo.environment["HARK_DEMO"] == "latency" {
+            demo = Demo(plain: bar)
+            Task { await demo?.latency { [bar, model] in bar.open(model.settings.defaultProfile) } }
+            return
+        }
         #endif
         model.shortcutCenter.onTrigger = { [weak self] in self?.use($0, $1) }
+        model.shortcutCenter.onPromise = { [bar] in bar.expect($0) }
         model.applyShortcuts()
         // Nothing below is needed for the first showing.
         Task(priority: .utility) { [model] in
