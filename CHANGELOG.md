@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.12](https://github.com/Nat1anWasTaken/hark/compare/v0.1.11...v0.1.12) (2026-12-31)
+
+
+### Features
+
+* **bar:** expand out of a dot and close up into it ([391332f](https://github.com/Nat1anWasTaken/hark/commit/391332fad7c3cf4586a22aa8123571f1cf84b499))
+* **hotkeys:** say when modifiers may become a shortcut ([664f45b](https://github.com/Nat1anWasTaken/hark/commit/664f45b69a445f367387146ccbe4f18514f866be))
+
 ## [0.1.11](https://github.com/Nat1anWasTaken/hark/compare/v0.1.10...v0.1.11) (2026-12-31)
 
 
