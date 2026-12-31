@@ -97,6 +97,18 @@ nonisolated struct GestureMachine {
         return times.min()
     }
 
+    /// The entries that modifiers being down now may turn out to be, if
+    /// nothing else is pressed first.
+    func promised(at now: Moment) -> [Int] {
+        guard let g = gesture, !g.spoiled, g.activity == now.activity,
+              now.time - g.began < timing.hold || !mustBeQuick(g.peak) else { return [] }
+        func find(_ list: some Sequence<Int>, at depth: Int) -> [Int] {
+            list.filter { entries[$0].steps.count == depth + 1 && entries[$0].steps[depth].matches(modifiers: g.peak) }
+        }
+        let next = find(waiting, at: depth)
+        return next.isEmpty ? find(entries.indices, at: 0) : next
+    }
+
     // MARK: What happened
 
     mutating func pressed(_ hotKey: HotKey, held: Set<Modifier> = [], at now: Moment) -> [Trigger] {

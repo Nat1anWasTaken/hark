@@ -11,6 +11,14 @@ public final class ShortcutCenter: NSObject {
     }
 
     public var onTrigger: (Shortcut, Phase) -> Void = { _, _ in }
+    /// Modifiers went down that may turn out to be a shortcut once they're let
+    /// go of, or not to be one after all. After `onTrigger` if they were.
+    public var onPromise: (Bool) -> Void = { _ in }
+    private var isPromised = false
+    private let watch = OneShot()
+    /// How soon another key takes the promise back. The tap doesn't see other
+    /// keys, only how many there were, and only while modifiers are down.
+    private static let glance: TimeInterval = 0.02
     /// The longest time between two presses of a double press.
     public var multiTapInterval: TimeInterval = 0.25 { didSet { machine.timing.multiTap = multiTapInterval } }
     /// How long keys must stay down to count as held.
@@ -69,6 +77,7 @@ public final class ShortcutCenter: NSObject {
         change()
         start()
         for (shortcut, phase) in ended { onTrigger(shortcut, phase) }
+        promise()
     }
 
     private func start() {
@@ -128,6 +137,19 @@ public final class ShortcutCenter: NSObject {
         }
         // Last, because it may well call `set` or `suspend`.
         for (shortcut, phase) in triggers.map({ (used[$0.entry], $0.phase) }) { onTrigger(shortcut, phase) }
+        promise()
+    }
+
+    private func promise() {
+        let isOn = !machine.promised(at: now).isEmpty
+        if isOn {
+            watch.set(at: OneShot.now + Self.glance) { [weak self] in self?.promise() }
+        } else {
+            watch.cancel()
+        }
+        guard isOn != isPromised else { return }
+        isPromised = isOn
+        onPromise(isOn)
     }
 
     private var now: GestureMachine.Moment {

@@ -307,3 +307,31 @@ private struct Player {
     }
     #expect(triggers > 1000)
 }
+
+@Test func modifiersPromiseAShortcutUntilAnotherKey() {
+    var p = Player("fn", "right_option", "ctrl+b")
+    #expect(p.machine.promised(at: p.now).isEmpty)
+    p.hold("fn")
+    #expect(p.machine.promised(at: p.now) == [0])
+    p.wait(2000)
+    #expect(p.machine.promised(at: p.now) == [0], "a slow tap counts")
+    p.activity += 1
+    #expect(p.machine.promised(at: p.now).isEmpty, "it was fn and something")
+    p.hold("")
+    #expect(p.log.isEmpty)
+
+    p.hold("ctrl")
+    #expect(p.machine.promised(at: p.now).isEmpty)
+    p.hold(""); p.hold("fn"); p.hold("fn+shift")
+    #expect(p.machine.promised(at: p.now).isEmpty)
+    p.hold(""); p.hold("fn"); p.hold("")
+    #expect(p.machine.promised(at: p.now).isEmpty && p.log.count == 1)
+}
+
+@Test func aPromiseEndsWhenATapWouldBeTooSlow() {
+    var p = Player("fn", "fn fn")
+    p.hold("fn")
+    #expect(p.machine.promised(at: p.now) == [0])
+    p.wait(300)
+    #expect(p.machine.promised(at: p.now).isEmpty)
+}
