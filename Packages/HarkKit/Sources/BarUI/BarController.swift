@@ -1107,10 +1107,12 @@ public final class BarController: NSObject, NSWindowDelegate {
     }
 
     /// The last words are in, or it failed.
-    public func dictationEnded(_ error: String? = nil) {
+    /// - Parameter heard: what was actually said, if the text shown was
+    ///   changed from it.
+    public func dictationEnded(_ error: String? = nil, heard: String? = nil) {
         guard dictation != .off else { return }
         dictation = .off
-        view.prompt.endDictation()
+        view.prompt.endDictation(heard: heard)
         refresh()
         if let error {
             fail(error)

@@ -218,11 +218,35 @@ final class PromptView: NSView, NSTextViewDelegate {
         text.scrollRangeToVisible(text.selectedRange())
     }
 
-    func endDictation() {
+    /// - Parameter heard: what was actually said, if the text was changed from
+    ///   it. Undoing brings it back.
+    func endDictation(heard: String? = nil) {
         guard let range = dictation else { return }
         dictation = nil
         text.textStorage?.addAttributes(Self.attributes(.labelColor), range: range)
         text.typingAttributes = Self.attributes(.labelColor)
+        guard let heard, heard != (text.string as NSString).substring(with: range) else { return }
+        offer(heard, in: range)
+    }
+
+    /// Let undo, or redo, swap this part of the text for another version.
+    private func offer(_ other: String, in range: NSRange) {
+        text.undoManager?.registerUndo(withTarget: text) { [weak self] _ in
+            MainActor.assumeIsolated { self?.swap(in: range, for: other) }
+        }
+    }
+
+    private func swap(in range: NSRange, for other: String) {
+        guard let storage = text.textStorage, NSMaxRange(range) <= storage.length else { return }
+        let now = (text.string as NSString).substring(with: range)
+        storage.replaceCharacters(in: range, with: NSAttributedString(string: other, attributes: Self.attributes(.labelColor)))
+        let new = NSRange(location: range.location, length: other.utf16.count)
+        offer(now, in: new)
+        text.setSelectedRange(NSRange(location: NSMaxRange(new), length: 0))
+        isTyped = true
+        text.needsDisplay = true
+        onHeightChange()
+        onEdit()
     }
 
     // MARK: Delegate

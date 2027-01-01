@@ -142,3 +142,15 @@ private nonisolated let presses: [Press] = [
     view.prompt.string = ""
     #expect(view.prompt.frame.height == 2 * line)
 }
+
+@MainActor @Test func undoingBringsBackWhatWasSaid() throws {
+    let typist = try Typist()
+    typist.prompt.string = ""
+    typist.prompt.beginDictation()
+    typist.prompt.updateDictation(finalized: "Wednesday.", volatile: "")
+    typist.prompt.endDictation(heard: "Tuesday, no, Wednesday.")
+    try typist.press("z", 6, .command)
+    #expect(typist.prompt.string == "Tuesday, no, Wednesday.")
+    try typist.press("z", 6, [.command, .shift])
+    #expect(typist.prompt.string == "Wednesday.")
+}
