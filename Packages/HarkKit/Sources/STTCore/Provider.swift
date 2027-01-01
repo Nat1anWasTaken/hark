@@ -17,12 +17,11 @@ public enum Mode: Sendable {
     case local
 }
 
-public protocol STTProvider: Sendable {
-    /// The key of the provider's settings. Never changes.
+/// A service with settings of its own, and maybe a key.
+public protocol Configurable: Sendable {
+    /// The key of the service's settings. Never changes.
     var id: String { get }
     var name: String { get }
-    var mode: Mode { get }
-    var sampleRate: Int { get }
     /// Used when no key is stored, from your shell's environment.
     var environmentKey: String? { get }
     /// False for services that work without a key.
@@ -34,6 +33,11 @@ public protocol STTProvider: Sendable {
     /// Throws if the key, or the server, doesn't work.
     func testKey(_ s: Settings) async throws
     func fetchOptions(_ source: String, _ s: Settings) async throws -> [Choice]
+}
+
+public protocol STTProvider: Configurable {
+    var mode: Mode { get }
+    var sampleRate: Int { get }
     /// Send audio until it ends, then wait for the last results.
     func run(_ s: Settings, _ audio: AudioFeed, _ sink: EventSink) async throws
 }
@@ -41,6 +45,9 @@ public protocol STTProvider: Sendable {
 extension STTProvider {
     public var mode: Mode { .streaming }
     public var sampleRate: Int { 16_000 }
+}
+
+extension Configurable {
     public var needsKey: Bool { environmentKey != nil }
     public func normalize(_ s: inout Settings) {}
     public func fetchOptions(_ source: String, _ s: Settings) async throws -> [Choice] { throw STTError("這份清單無法更新。") }
