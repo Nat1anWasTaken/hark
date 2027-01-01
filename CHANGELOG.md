@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.14](https://github.com/Nat1anWasTaken/hark/compare/v0.1.13...v0.1.14) (2027-01-01)
+
+
+### Features
+
+* **bar:** undo back to what was actually said ([12dd4ba](https://github.com/Nat1anWasTaken/hark/commit/12dd4ba34009b1c981e01761d80ecaac8a0b833c))
+* **dictation:** correct what's said while it's being said ([d4018c5](https://github.com/Nat1anWasTaken/hark/commit/d4018c5d49d7f9a561c6f2b8461f261618c0bb95))
+* **polish:** tidy up dictated text with a language model ([636c9a1](https://github.com/Nat1anWasTaken/hark/commit/636c9a18a992c1f8807b77aec02c4220e3b6433a))
+
 ## [0.1.13](https://github.com/Nat1anWasTaken/hark/compare/v0.1.12...v0.1.13) (2026-12-31)
 
 
