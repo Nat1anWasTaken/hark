@@ -4,7 +4,7 @@ import STTProviders
 import SwiftUI
 
 /// SwiftUI has a `Settings` too.
-private typealias Settings = STTCore.Settings
+typealias Settings = STTCore.Settings
 
 struct SpeechPane: View {
     @Bindable var model: SettingsModel
@@ -23,7 +23,7 @@ struct SpeechPane: View {
                 Toggle("把簡體字轉成繁體", isOn: $model.settings.speech.traditional)
             } footer: {
                 switch provider?.mode {
-                case .local: Text("聲音不會離開這台 Mac。")
+                case .local: Text(model.settings.polish.isOn ? "聲音不會離開這台 Mac，但辨識出的文字會送到「潤飾」選的服務。" : "聲音不會離開這台 Mac。")
                 case .chunked: Text("說到停頓時才會送出辨識，文字會比較慢出現。")
                 default: EmptyView()
                 }
@@ -42,13 +42,16 @@ struct SpeechPane: View {
     }
 }
 
-/// The settings a provider describes, whatever they are.
-private struct ProviderFields: View {
+/// The settings a service describes, whatever they are.
+struct ProviderFields: View {
     private enum Check: Equatable { case idle, checking, works, failed(String) }
 
-    let provider: any STTProvider
+    let provider: any Configurable
     @Binding var settings: Settings
     @State private var key = ""
+    /// The key as last read or stored. It may be shown in two places, and one
+    /// that wasn't touched must not put the old key back.
+    @State private var stored = ""
     @State private var check = Check.idle
     @State private var fetched: [String: [Choice]] = [:]
     @State private var problem: String?
@@ -63,7 +66,7 @@ private struct ProviderFields: View {
             }
             if let problem { Text(problem).foregroundStyle(.red) }
         }
-        .onAppear { key = Keychain.key(for: provider.id) ?? "" }
+        .onAppear { stored = Keychain.key(for: provider.id) ?? ""; key = stored }
         .onDisappear { storeKey() }
     }
 
@@ -109,8 +112,8 @@ private struct ProviderFields: View {
     }
 
     private func storeKey() {
-        guard provider.environmentKey != nil, key != Keychain.key(for: provider.id) ?? "" else { return }
-        do { try Keychain.set(key, for: provider.id) } catch { problem = error.localizedDescription }
+        guard provider.environmentKey != nil, key != stored else { return }
+        do { try Keychain.set(key, for: provider.id); stored = key } catch { problem = error.localizedDescription }
     }
 
     private func ready() async -> Settings {
@@ -142,7 +145,7 @@ private struct ProviderFields: View {
 
 /// A list of words typed with commas. Only taken apart when done, so a comma
 /// being typed isn't swallowed.
-private struct TagsField: View {
+struct TagsField: View {
     let label: String
     let placeholder: String
     @Binding var tags: [String]

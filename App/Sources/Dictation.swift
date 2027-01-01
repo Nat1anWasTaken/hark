@@ -3,6 +3,7 @@ import BarUI
 import Foundation
 import HarkConfig
 import Launch
+import Polish
 import STTCore
 import STTProviders
 
@@ -14,6 +15,8 @@ final class Dictation {
     /// The one the bar is showing. Earlier ones may still be winding down.
     private var session: Task<Void, Never>?
     private var isWanted = false
+    /// Tidies up what the session hears, if that's wanted.
+    private var live: LivePolish?
 
     init(_ bar: BarController, settings: @escaping () -> AppSettings) {
         self.bar = bar
@@ -25,6 +28,8 @@ final class Dictation {
     private func start() {
         // One still waiting for its last words has been given up on.
         session?.cancel()
+        live?.cancel()
+        live = nil
         recording?.finish()
         recording = nil
         isWanted = true
@@ -81,7 +86,11 @@ final class Dictation {
         }
         await withTaskCancellationHandler {
             var text = Joiner()
+            var interim = ""
             var warning: String?
+            let live = polisher { [weak self] live in self?.show(live.text, interim, speech) }
+            self.live = live
+            defer { live?.cancel() }
             for await event in events {
                 if Task.isCancelled { return }
                 switch event {
@@ -89,20 +98,32 @@ final class Dictation {
                     bar.setConnecting(false)
                     bar.showStatus(nil)
                 case .disconnected: bar.setConnecting(true)
-                case .interim(let t): show(text.text, t, speech)
+                case .interim(let t):
+                    interim = t
+                    show(live?.text ?? text.text, t, speech)
                 case .final(let t):
+                    interim = ""
                     text.add(t)
-                    show(text.text, "", speech)
+                    live?.add(t)
+                    show(live?.text ?? text.text, "", speech)
                 case .info(let m): bar.showStatus(m)
                 case .warning(let m):
                     warning = m
                     bar.showError(m)
                 case .ended(let error):
                     bar.showStatus(nil)
-                    if bar.isListening { stop() }
+                    if bar.isListening { bar.setListening(false) }
+                    if let live, error == nil {
+                        await live.finish()
+                        // Another one may have begun meanwhile.
+                        if Task.isCancelled { return }
+                        // What was heard is still there, so it's no reason not
+                        // to send it.
+                        if let p = live.problem { bar.showError("這段話沒有完整潤飾：\(p)") }
+                    }
                     // A piece that failed leaves a hole. Ending with it keeps
                     // the prompt from being sent before anyone has looked.
-                    bar.dictationEnded(error ?? warning)
+                    bar.dictationEnded(error ?? warning, heard: live.map { written($0.heard, speech) })
                 }
             }
         } onCancel: {
@@ -110,17 +131,37 @@ final class Dictation {
         }
     }
 
-    private func show(_ settled: String, _ interim: String, _ speech: AppSettings.Speech) {
-        let whole = Joiner.join(settled, interim)
-        var (a, b) = (settled, String(whole.dropFirst(settled.count)))
-        if speech.traditional {
-            let t = StringTransform("Hans-Hant")
-            (a, b) = (a.applyingTransform(t, reverse: false) ?? a, b.applyingTransform(t, reverse: false) ?? b)
+    private func polisher(_ changed: @escaping (LivePolish) -> Void) -> LivePolish? {
+        let p = settings().polish
+        guard p.isOn else { return nil }
+        guard let service = PolishService.find(p.service) else {
+            bar.showError("找不到潤飾服務「\(p.service)」。請在設定裡選一個。")
+            return nil
         }
-        bar.setDictation(finalized: a, volatile: b)
+        let s = service.filled(p.services[service.id] ?? Settings())
+        let style = PolishStyle(words: p.words, extra: p.instructions)
+        weak var made: LivePolish?
+        let live = LivePolish { heard in
+            var s = s
+            s[Field.apiKey] = .string(await Self.key(for: service))
+            return try await service.polish(heard, s, style)
+        } onChange: {
+            if let made { changed(made) }
+        }
+        made = live
+        return live
     }
 
-    static func key(for provider: any STTProvider) async -> String {
+    private func written(_ text: String, _ speech: AppSettings.Speech) -> String {
+        speech.traditional ? text.applyingTransform(StringTransform("Hans-Hant"), reverse: false) ?? text : text
+    }
+
+    private func show(_ settled: String, _ interim: String, _ speech: AppSettings.Speech) {
+        let whole = Joiner.join(settled, interim)
+        bar.setDictation(finalized: written(settled, speech), volatile: written(String(whole.dropFirst(settled.count)), speech))
+    }
+
+    static func key(for provider: any Configurable) async -> String {
         guard let name = provider.environmentKey else { return "" }
         if let k = Keychain.key(for: provider.id) { return k }
         return await LoginEnvironment.shared.values()[name] ?? ""

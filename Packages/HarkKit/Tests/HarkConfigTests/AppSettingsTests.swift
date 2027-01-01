@@ -12,9 +12,13 @@ import Testing
     s.barPosition = "bottom"
     s.barMaxHeight = 800
     s.speech.providers["soniox"] = Settings(["api_key": "secret!", "model": "m", "n": 3])
+    s.polish.isOn = true
+    s.polish.words = ["Hark"]
+    s.polish.services["groq"] = Settings(["api_key": "secret!", "model": "m"])
     try s.save(to: url)
     #expect(try !String(contentsOf: url, encoding: .utf8).contains("secret!"))
     s.speech.providers["soniox"]?.values["api_key"] = nil
+    s.polish.services["groq"]?.values["api_key"] = nil
     #expect(AppSettings.load(from: url) == (s, nil))
 }
 

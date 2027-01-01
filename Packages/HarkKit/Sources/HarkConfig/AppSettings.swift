@@ -21,6 +21,27 @@ public struct AppSettings: Codable, Sendable, Equatable {
         }
     }
 
+    /// Tidying up what was said with a language model.
+    public struct Polish: Codable, Sendable, Equatable {
+        public var isOn = false
+        public var service = "groq"
+        /// Settings of each service, by its id.
+        public var services: [String: Settings] = [:]
+        /// Names and terms to spell right.
+        public var words: [String] = []
+        public var instructions = ""
+
+        public init() {}
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            isOn = try c.decodeIfPresent(Bool.self, forKey: .isOn) ?? isOn
+            service = try c.decodeIfPresent(String.self, forKey: .service) ?? service
+            services = try c.decodeIfPresent([String: Settings].self, forKey: .services) ?? services
+            words = try c.decodeIfPresent([String].self, forKey: .words) ?? words
+            instructions = try c.decodeIfPresent(String.self, forKey: .instructions) ?? instructions
+        }
+    }
+
     public var defaultProfile = Template.defaultProfile
     /// A `BarPosition` by name. Text, so that a name this version doesn't
     /// know can't make the whole file unreadable.
@@ -28,6 +49,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
     /// How tall the bar may get, in points.
     public var barMaxHeight = 560.0
     public var speech = Speech()
+    public var polish = Polish()
     /// Press ⌥Space to open the bar; keep it down to talk.
     public var shortcuts = [
         Shortcut(keys: "option+space", action: .open),
@@ -41,6 +63,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         barPosition = try c.decodeIfPresent(String.self, forKey: .barPosition) ?? barPosition
         barMaxHeight = try c.decodeIfPresent(Double.self, forKey: .barMaxHeight) ?? barMaxHeight
         speech = try c.decodeIfPresent(Speech.self, forKey: .speech) ?? speech
+        polish = try c.decodeIfPresent(Polish.self, forKey: .polish) ?? polish
         shortcuts = try c.decodeIfPresent([Shortcut].self, forKey: .shortcuts) ?? shortcuts
     }
 
@@ -76,6 +99,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         var clean = self
         for id in clean.speech.providers.keys { clean.speech.providers[id]?.values[Field.apiKey] = nil }
+        for id in clean.polish.services.keys { clean.polish.services[id]?.values[Field.apiKey] = nil }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try e.encode(clean).write(to: url.resolvingSymlinksInPath(), options: .atomic)
     }

@@ -23,6 +23,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             tabs.addTabViewItem(tab("一般", "gearshape", GeneralPane(model: model)))
             tabs.addTabViewItem(tab("Profiles", "terminal", ProfilesPane(model: model)))
             tabs.addTabViewItem(tab("語音", "mic", SpeechPane(model: model)))
+            tabs.addTabViewItem(tab("潤飾", "wand.and.stars", PolishPane(model: model)))
             tabs.addTabViewItem(tab("快捷鍵", "keyboard", ShortcutsPane(model: model)))
             let w = NSWindow(contentViewController: tabs)
             w.styleMask = [.titled, .closable, .miniaturizable]
