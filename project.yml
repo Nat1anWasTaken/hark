@@ -39,7 +39,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: tw.nath.hark
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        MARKETING_VERSION: 0.1.13 # x-release-please-version
+        MARKETING_VERSION: 0.1.14 # x-release-please-version
         CURRENT_PROJECT_VERSION: $(MARKETING_VERSION)
         SWIFT_VERSION: 6.0
         SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
