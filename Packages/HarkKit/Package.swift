@@ -7,7 +7,7 @@ let package = Package(
     name: "HarkKit",
     platforms: [.macOS(.v26)],
     products: [
-        .library(name: "HarkKit", targets: ["RunCore", "BarUI", "Launch", "RunStdout", "RunACP", "Hotkeys", "HarkConfig", "STTCore", "STTProviders", "Audio"]),
+        .library(name: "HarkKit", targets: ["RunCore", "BarUI", "Launch", "RunStdout", "RunACP", "Hotkeys", "HarkConfig", "STTCore", "STTProviders", "Polish", "Audio"]),
     ],
     targets: [
         .target(name: "RunCore"),
@@ -20,6 +20,7 @@ let package = Package(
         .target(name: "HarkConfig", dependencies: ["Launch", "STTCore", "Hotkeys"]),
         .target(name: "STTCore"),
         .target(name: "STTProviders", dependencies: ["STTCore"]),
+        .target(name: "Polish", dependencies: ["STTCore"]),
         .target(name: "Audio", dependencies: ["STTCore"], swiftSettings: main),
         .testTarget(name: "RunCoreTests", dependencies: ["RunCore"]),
         .testTarget(name: "BarUITests", dependencies: ["BarUI", "RunCore"], swiftSettings: main),
@@ -30,6 +31,7 @@ let package = Package(
         .testTarget(name: "HotkeysTests", dependencies: ["Hotkeys"], swiftSettings: main),
         .testTarget(name: "STTCoreTests", dependencies: ["STTCore", "STTTesting"]),
         .testTarget(name: "STTProvidersTests", dependencies: ["STTCore", "STTProviders", "STTTesting"]),
+        .testTarget(name: "PolishTests", dependencies: ["Polish", "STTCore"]),
         .testTarget(name: "AudioTests", dependencies: ["Audio", "STTTesting"], swiftSettings: main),
         .testTarget(name: "HarkConfigTests", dependencies: ["HarkConfig", "Launch", "STTCore"]),
     ]
